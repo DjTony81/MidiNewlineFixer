@@ -1,0 +1,403 @@
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import javax.sound.midi.MetaMessage;
+import javax.sound.midi.MidiEvent;
+import javax.sound.midi.MidiSystem;
+import javax.sound.midi.Sequence;
+import javax.sound.midi.Track;
+
+/**
+ * Self-contained unit and integration tests for MidiFixer and CommandLine.
+ */
+public class MidiFixerTest {
+
+    private static int passed = 0;
+
+    public static void main(String[] args) throws Exception {
+        testIntraEventCrAndLf();
+        testStandaloneNewlinesUntouched();
+        testOtherMetaEventsUntouched();
+        testCrossEventBoundaryAndTiming();
+        testCrossEventDoublePairGuard();
+        testVlqLengthShrink128To127();
+        testRunningStatusAndNonMTrkChunkPreserved();
+        testRiffMidiContainerAndPadding();
+        testCliDryRunBackupAndOutDir();
+        System.out.println("ALL " + passed + " TESTS PASSED.");
+    }
+
+    private static void testIntraEventCrAndLf() throws Exception {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Prima riga\r\nSeconda riga\n\rTerza".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "Testo\r\nA capo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        // Default target = 0D (CR)
+        MidiFixer.Options optCr = new MidiFixer.Options();
+        MidiFixer.Result resCr = MidiFixer.fixBytes(smf, optCr);
+        assertTrue(resCr.validMidi, "validMidi");
+        assertEquals(2, resCr.lyricFixes, "lyricFixes CR");
+        assertEquals(1, resCr.textFixes, "textFixes CR");
+        assertEquals(0, resCr.crossEventFixes, "crossEventFixes");
+        assertTrue(resCr.modified(), "modified CR");
+
+        Sequence seqCr = MidiSystem.getSequence(new ByteArrayInputStream(resCr.outputBytes));
+        Track tCr = seqCr.getTracks()[0];
+        assertEquals("Prima riga\rSeconda riga\rTerza", metaText(tCr.get(0)), "lyric CR");
+        assertEquals("Testo\rA capo", metaText(tCr.get(1)), "text CR");
+
+        // Target = 0A (LF)
+        MidiFixer.Options optLf = new MidiFixer.Options();
+        optLf.targetByte = MidiFixer.LF;
+        MidiFixer.Result resLf = MidiFixer.fixBytes(smf, optLf);
+        assertEquals(2, resLf.lyricFixes, "lyricFixes LF");
+        assertEquals(1, resLf.textFixes, "textFixes LF");
+        Sequence seqLf = MidiSystem.getSequence(new ByteArrayInputStream(resLf.outputBytes));
+        Track tLf = seqLf.getTracks()[0];
+        assertEquals("Prima riga\nSeconda riga\nTerza", metaText(tLf.get(0)), "lyric LF");
+        assertEquals("Testo\nA capo", metaText(tLf.get(1)), "text LF");
+
+        // Disable Text
+        MidiFixer.Options optOnlyLyric = new MidiFixer.Options();
+        optOnlyLyric.fixText = false;
+        MidiFixer.Result resOnlyLyric = MidiFixer.fixBytes(smf, optOnlyLyric);
+        assertEquals(2, resOnlyLyric.lyricFixes, "onlyLyric lyricFixes");
+        assertEquals(0, resOnlyLyric.textFixes, "onlyLyric textFixes");
+
+        passed++;
+    }
+
+    private static void testStandaloneNewlinesUntouched() {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Riga1\rRiga2\nRiga3".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertTrue(res.validMidi, "validMidi");
+        assertEquals(0, res.totalFixes(), "no fixes on standalone CR/LF");
+        assertTrue(!res.modified(), "not modified");
+        passed++;
+    }
+
+    private static void testOtherMetaEventsUntouched() {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x03, "TrackName\r\nLine2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertTrue(res.validMidi, "validMidi");
+        assertEquals(0, res.totalFixes(), "TrackName untouched");
+        passed++;
+    }
+
+    private static void testCrossEventBoundaryAndTiming() throws Exception {
+        // Tick 100: Lyric "Ciao\r"
+        // Tick 150: Note On (delta 50)
+        // Tick 200: Lyric "\n" (becomes empty -> removed, its delta 50 folded into next event!)
+        // Tick 260: Note Off (delta 60 -> becomes delta 110, still at tick 260!)
+        // Tick 300: Lyric "\n" (LF)
+        // Tick 340: Lyric "\rMondo" (CR) -> with target=CR, previous "\n" removed, delta 40 folded into "\rMondo"
+        byte[] track = buildTrack(
+                metaEvent(100, 0x05, "Ciao\r".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(50, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(50, 0x05, "\n".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(60, new byte[]{(byte) 0x80, 60, 0}),
+                metaEvent(40, 0x05, "\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(40, 0x05, "\rMondo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        );
+        byte[] smf = buildSmf(track);
+
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertTrue(res.validMidi, "validMidi");
+        assertEquals(2, res.lyricFixes, "2 cross-event lyric fixes");
+        assertEquals(2, res.crossEventFixes, "2 cross-event fixes");
+
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        Track t = seq.getTracks()[0];
+        // Remaining events: Lyric "Ciao\r" (100), NoteOn (150), NoteOff (260), Lyric "\rMondo" (340), EOT (350)
+        assertEquals(5, t.size(), "track event count");
+        assertEquals(100L, t.get(0).getTick(), "tick 0");
+        assertEquals("Ciao\r", metaText(t.get(0)), "lyric 0");
+        assertEquals(150L, t.get(1).getTick(), "note on tick");
+        assertEquals(260L, t.get(2).getTick(), "note off tick preserved");
+        assertEquals(340L, t.get(3).getTick(), "lyric 2 tick preserved");
+        assertEquals("\rMondo", metaText(t.get(3)), "lyric 2 text");
+        assertEquals(350L, t.get(4).getTick(), "eot tick preserved");
+
+        // Verify disabling cross-event leaves it untouched
+        MidiFixer.Options noCross = new MidiFixer.Options();
+        noCross.fixCrossEvent = false;
+        MidiFixer.Result resNoCross = MidiFixer.fixBytes(smf, noCross);
+        assertEquals(0, resNoCross.totalFixes(), "noCross fixes");
+
+        passed++;
+    }
+
+    private static void testCrossEventDoublePairGuard() throws Exception {
+        // Event 1: "A\r", Event 2: "\n", Event 3: "\nB"
+        // Pair (1,2) collapses to "A\r"; Event 3's "\n" must NOT also be eaten!
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "A\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\nB".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertEquals(1, res.lyricFixes, "only 1 fix");
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        Track t = seq.getTracks()[0];
+        assertEquals("A\r", metaText(t.get(0)), "ev 0");
+        assertEquals("\nB", metaText(t.get(1)), "ev 1 keeps its LF");
+        assertEquals(20L, t.get(1).getTick(), "ev 1 tick");
+        passed++;
+    }
+
+    private static void testVlqLengthShrink128To127() throws Exception {
+        byte[] payload = new byte[128];
+        Arrays.fill(payload, (byte) 'X');
+        payload[126] = 0x0D;
+        payload[127] = 0x0A;
+        byte[] track = buildTrack(metaEvent(0, 0x05, payload), endOfTrack(0));
+        byte[] smf = buildSmf(track);
+
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertEquals(1, res.lyricFixes, "1 fix");
+        // Length went 128->127 (1 byte payload + 1 byte VLQ = 2 bytes smaller)
+        assertEquals(smf.length - 2, res.outputBytes.length, "vlq shrunk by 1 byte too");
+
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        byte[] fixedPayload = ((MetaMessage) seq.getTracks()[0].get(0).getMessage()).getData();
+        assertEquals(127, fixedPayload.length, "fixed payload len 127");
+        assertEquals(0x0D, fixedPayload[126] & 0xFF, "ends with CR");
+        passed++;
+    }
+
+    private static void testRunningStatusAndNonMTrkChunkPreserved() {
+        // Track with running status notes + lyric with CRLF
+        byte[] track = buildTrack(
+                rawEvent(0, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(10, new byte[]{64, 100}), // running status 0x90
+                metaEvent(5, 0x05, "Hi\r\n".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(10, new byte[]{60, 0}),   // running status after meta
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        // Append a Yamaha-style CASM chunk verbatim
+        byte[] casmPayload = new byte[]{0x01, 0x02, 0x03, 0x0D, 0x0A, 0x04};
+        ByteArrayOutputStream withCasm = new ByteArrayOutputStream();
+        withCasm.write(smf, 0, smf.length);
+        withCasm.write('C'); withCasm.write('A'); withCasm.write('S'); withCasm.write('M');
+        writeBE32(withCasm, casmPayload.length);
+        withCasm.write(casmPayload, 0, casmPayload.length);
+        byte[] styleBytes = withCasm.toByteArray();
+
+        MidiFixer.Result res = MidiFixer.fixBytes(styleBytes, new MidiFixer.Options());
+        assertTrue(res.validMidi, "valid style");
+        assertEquals(1, res.lyricFixes, "1 lyric fix");
+        assertEquals(styleBytes.length - 1, res.outputBytes.length, "1 byte shorter");
+
+        // Verify CASM chunk at the end is untouched byte-for-byte
+        int tailLen = 8 + casmPayload.length;
+        byte[] origTail = Arrays.copyOfRange(styleBytes, styleBytes.length - tailLen, styleBytes.length);
+        byte[] newTail = Arrays.copyOfRange(res.outputBytes, res.outputBytes.length - tailLen, res.outputBytes.length);
+        assertTrue(Arrays.equals(origTail, newTail), "CASM chunk preserved verbatim");
+        passed++;
+    }
+
+    private static void testRiffMidiContainerAndPadding() throws Exception {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Line1\r\nLine2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        // Build RIFF RMID with 'data' chunk + 'INFO' chunk
+        byte[] infoPayload = "TestInfo".getBytes(StandardCharsets.ISO_8859_1); // 8 bytes
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write('R'); body.write('M'); body.write('I'); body.write('D');
+        body.write('d'); body.write('a'); body.write('t'); body.write('a');
+        writeLE32(body, smf.length);
+        body.write(smf, 0, smf.length);
+        if ((smf.length & 1) == 1) {
+            body.write(0);
+        }
+        body.write('I'); body.write('N'); body.write('F'); body.write('O');
+        writeLE32(body, infoPayload.length);
+        body.write(infoPayload, 0, infoPayload.length);
+
+        byte[] bodyBytes = body.toByteArray();
+        ByteArrayOutputStream riff = new ByteArrayOutputStream();
+        riff.write('R'); riff.write('I'); riff.write('F'); riff.write('F');
+        writeLE32(riff, bodyBytes.length);
+        riff.write(bodyBytes, 0, bodyBytes.length);
+        byte[] rmi = riff.toByteArray();
+
+        MidiFixer.Result res = MidiFixer.fixBytes(rmi, new MidiFixer.Options());
+        assertTrue(res.validMidi, "valid rmi");
+        assertTrue(res.riffMidi, "is riffMidi");
+        assertEquals(1, res.lyricFixes, "1 lyric fix in rmi");
+
+        // Re-parse fixed RIFF-MIDI to verify structure is valid and has 0 remaining fixes
+        MidiFixer.Result res2 = MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options());
+        assertTrue(res2.validMidi, "fixed rmi still valid");
+        assertEquals(0, res2.totalFixes(), "fixed rmi has 0 remaining fixes");
+
+        // Verify INFO chunk is still intact at the end
+        String tail = new String(res.outputBytes, res.outputBytes.length - 12, 12, StandardCharsets.ISO_8859_1);
+        assertTrue(tail.endsWith("TestInfo"), "INFO chunk intact");
+        passed++;
+    }
+
+    private static void testCliDryRunBackupAndOutDir() throws Exception {
+        Path tmpDir = Files.createTempDirectory("mnf-test-");
+        Path outDir = Files.createTempDirectory("mnf-out-");
+        try {
+            byte[] track = buildTrack(
+                    metaEvent(0, 0x05, "Uno\r\nDue".getBytes(StandardCharsets.ISO_8859_1)),
+                    endOfTrack(0)
+            );
+            byte[] smf = buildSmf(track);
+            Path mid = tmpDir.resolve("song.kar");
+            Files.write(mid, smf);
+
+            // 1. Dry-run must not modify file
+            int rc1 = CommandLine.run(new String[]{"-dry-run", "-q", tmpDir.toString()});
+            assertEquals(0, rc1, "cli dry-run exit 0");
+            assertTrue(Arrays.equals(smf, Files.readAllBytes(mid)), "dry-run did not modify file");
+
+            // 2. Output dir writes fixed file to outDir and leaves original untouched
+            int rc2 = CommandLine.run(new String[]{"-out", outDir.toString(), "-q", tmpDir.toString()});
+            assertEquals(0, rc2, "cli outDir exit 0");
+            assertTrue(Arrays.equals(smf, Files.readAllBytes(mid)), "outDir left original untouched");
+            Path outMid = outDir.resolve("song.kar");
+            assertTrue(Files.exists(outMid), "outDir file created");
+            assertEquals(0, MidiFixer.fixBytes(Files.readAllBytes(outMid), new MidiFixer.Options()).totalFixes(),
+                    "outDir file is fixed");
+
+            // 3. In-place with -backup creates .bak and fixes original
+            int rc3 = CommandLine.run(new String[]{"-backup", "-q", mid.toString()});
+            assertEquals(0, rc3, "cli backup exit 0");
+            Path bak = tmpDir.resolve("song.kar.bak");
+            assertTrue(Files.exists(bak), ".bak created");
+            assertTrue(Arrays.equals(smf, Files.readAllBytes(bak)), ".bak matches original");
+            assertEquals(0, MidiFixer.fixBytes(Files.readAllBytes(mid), new MidiFixer.Options()).totalFixes(),
+                    "in-place file fixed");
+        } finally {
+            deleteTree(tmpDir);
+            deleteTree(outDir);
+        }
+        passed++;
+    }
+
+    // --- Helpers ---
+
+    private static byte[] buildSmf(byte[]... tracks) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write('M'); out.write('T'); out.write('h'); out.write('d');
+        writeBE32(out, 6);
+        out.write(0); out.write(tracks.length > 1 ? 1 : 0); // format
+        out.write((tracks.length >> 8) & 0xFF); out.write(tracks.length & 0xFF);
+        out.write(0); out.write(120); // 120 ppqn
+        for (byte[] tr : tracks) {
+            out.write('M'); out.write('T'); out.write('r'); out.write('k');
+            writeBE32(out, tr.length);
+            out.write(tr, 0, tr.length);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] buildTrack(byte[]... events) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] ev : events) {
+            out.write(ev, 0, ev.length);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] metaEvent(long delta, int type, byte[] data) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVlq(out, delta);
+        out.write(0xFF);
+        out.write(type);
+        writeVlq(out, data.length);
+        out.write(data, 0, data.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] rawEvent(long delta, byte[] body) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVlq(out, delta);
+        out.write(body, 0, body.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] endOfTrack(long delta) {
+        return metaEvent(delta, 0x2F, new byte[0]);
+    }
+
+    private static String metaText(MidiEvent ev) {
+        MetaMessage mm = (MetaMessage) ev.getMessage();
+        return new String(mm.getData(), StandardCharsets.ISO_8859_1);
+    }
+
+    private static void writeVlq(ByteArrayOutputStream out, long value) {
+        byte[] tmp = new byte[5];
+        int n = 0;
+        tmp[n++] = (byte) (value & 0x7F);
+        value >>>= 7;
+        while (value > 0) {
+            tmp[n++] = (byte) ((value & 0x7F) | 0x80);
+            value >>>= 7;
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            out.write(tmp[i]);
+        }
+    }
+
+    private static void writeBE32(ByteArrayOutputStream out, int v) {
+        out.write((v >>> 24) & 0xFF);
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write(v & 0xFF);
+    }
+
+    private static void writeLE32(ByteArrayOutputStream out, int v) {
+        out.write(v & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 24) & 0xFF);
+    }
+
+    private static void deleteTree(Path dir) {
+        try {
+            Files.walk(dir)
+                    .sorted((a, b) -> b.compareTo(a))
+                    .forEach(p -> {
+                        try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                    });
+        } catch (Exception ignored) {}
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError("Assertion failed: " + msg);
+        }
+    }
+
+    private static void assertEquals(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(msg + ": expected=<" + expected + "> actual=<" + actual + ">");
+        }
+    }
+}

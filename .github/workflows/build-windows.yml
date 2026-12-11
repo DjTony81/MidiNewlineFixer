@@ -1,0 +1,42 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build JAR and Windows app-image
+        shell: cmd
+        run: build.bat
+
+      - name: Run unit tests
+        shell: cmd
+        run: |
+          mkdir build\test
+          javac -encoding UTF-8 --release 8 -cp MidiNewlineFixer.jar -d build\test test\MidiFixerTest.java
+          java -cp MidiNewlineFixer.jar;build\test MidiFixerTest
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MidiNewlineFixer-jar
+          path: MidiNewlineFixer.jar
+
+      - name: Upload Windows EXE app-image
+        uses: actions/upload-artifact@v4
+        with:
+          name: MidiNewlineFixer-windows
+          path: dist/MidiNewlineFixer
