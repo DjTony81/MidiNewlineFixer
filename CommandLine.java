@@ -84,6 +84,14 @@ public final class CommandLine {
         }
     }
 
+    private static Path canonicalKey(Path p) {
+        try {
+            return p.toRealPath();
+        } catch (IOException e) {
+            return p.toAbsolutePath().normalize();
+        }
+    }
+
     public static List<FileEntry> collectFiles(List<Path> inputs, boolean recursive,
                                                final Set<String> extensions) throws IOException {
         final List<FileEntry> result = new ArrayList<FileEntry>();
@@ -94,8 +102,7 @@ public final class CommandLine {
                 throw new IOException("Percorso non trovato: " + input);
             }
             if (Files.isRegularFile(input)) {
-                Path norm = input.toAbsolutePath().normalize();
-                if (seen.add(norm)) {
+                if (seen.add(canonicalKey(input))) {
                     result.add(new FileEntry(input, null));
                 }
             } else if (Files.isDirectory(input)) {
@@ -104,8 +111,7 @@ public final class CommandLine {
                         @Override
                         public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                             if (attrs.isRegularFile() && matchesExtensions(file, extensions)) {
-                                Path norm = file.toAbsolutePath().normalize();
-                                if (seen.add(norm)) {
+                                if (seen.add(canonicalKey(file))) {
                                     result.add(new FileEntry(file, input));
                                 }
                             }
@@ -121,8 +127,7 @@ public final class CommandLine {
                     try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(input)) {
                         for (Path file : ds) {
                             if (Files.isRegularFile(file) && matchesExtensions(file, extensions)) {
-                                Path norm = file.toAbsolutePath().normalize();
-                                if (seen.add(norm)) {
+                                if (seen.add(canonicalKey(file))) {
                                     result.add(new FileEntry(file, input));
                                 }
                             }
@@ -172,7 +177,7 @@ public final class CommandLine {
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
                 quiet = true;
             } else if (arg.equals("-target") || arg.equals("--target")) {
-                if (i + 1 >= args.length) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg + " (atteso: cr|lf|0d|0a)");
                     return 2;
                 }
@@ -186,13 +191,13 @@ public final class CommandLine {
                     return 2;
                 }
             } else if (arg.equals("-ext") || arg.equals("--ext")) {
-                if (i + 1 >= args.length) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg);
                     return 2;
                 }
                 extSpec = args[++i];
             } else if (arg.equals("-out") || arg.equals("--out")) {
-                if (i + 1 >= args.length) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg);
                     return 2;
                 }
@@ -233,10 +238,20 @@ public final class CommandLine {
         int affected = 0;
         int totalFixes = 0;
         int errors = 0;
+        Set<Path> usedOutputs = new HashSet<Path>();
 
         for (FileEntry entry : files) {
             try {
                 Path outPath = entry.resolveOutput(outDir);
+                if (outPath != null) {
+                    Path normOut = outPath.toAbsolutePath().normalize();
+                    if (!usedOutputs.add(normOut)) {
+                        errors++;
+                        System.err.println("[ERRORE] " + entry.inputFile
+                                + " -> conflitto di destinazione in output: " + outPath);
+                        continue;
+                    }
+                }
                 MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
                 if (!res.validMidi) {
                     errors++;
