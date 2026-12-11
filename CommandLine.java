@@ -84,6 +84,14 @@ public final class CommandLine {
         }
     }
 
+    private static Path canonicalKey(Path p) {
+        try {
+            return p.toRealPath();
+        } catch (IOException e) {
+            return p.toAbsolutePath().normalize();
+        }
+    }
+
     public static List<FileEntry> collectFiles(List<Path> inputs, boolean recursive,
                                                final Set<String> extensions) throws IOException {
         final List<FileEntry> result = new ArrayList<FileEntry>();
@@ -94,8 +102,7 @@ public final class CommandLine {
                 throw new IOException("Percorso non trovato: " + input);
             }
             if (Files.isRegularFile(input)) {
-                Path norm = input.toAbsolutePath().normalize();
-                if (seen.add(norm)) {
+                if (seen.add(canonicalKey(input))) {
                     result.add(new FileEntry(input, null));
                 }
             } else if (Files.isDirectory(input)) {
@@ -104,8 +111,7 @@ public final class CommandLine {
                         @Override
                         public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                             if (attrs.isRegularFile() && matchesExtensions(file, extensions)) {
-                                Path norm = file.toAbsolutePath().normalize();
-                                if (seen.add(norm)) {
+                                if (seen.add(canonicalKey(file))) {
                                     result.add(new FileEntry(file, input));
                                 }
                             }
@@ -121,8 +127,7 @@ public final class CommandLine {
                     try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(input)) {
                         for (Path file : ds) {
                             if (Files.isRegularFile(file) && matchesExtensions(file, extensions)) {
-                                Path norm = file.toAbsolutePath().normalize();
-                                if (seen.add(norm)) {
+                                if (seen.add(canonicalKey(file))) {
                                     result.add(new FileEntry(file, input));
                                 }
                             }
