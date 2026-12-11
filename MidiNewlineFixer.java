@@ -1,0 +1,538 @@
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.dnd.DnDConstants;
+import java.awt.dnd.DropTarget;
+import java.awt.dnd.DropTargetAdapter;
+import java.awt.dnd.DropTargetDropEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JFileChooser;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JProgressBar;
+import javax.swing.JRadioButton;
+import javax.swing.JScrollPane;
+import javax.swing.JTable;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.UIManager;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
+
+/**
+ * MidiNewlineFixer - GUI Swing e ingresso CLI per rimuovere i doppi a capo
+ * (0D 0A / 0A 0D) dai meta-eventi Lyric (FF 05) e Text (FF 01) nei file MIDI/KAR/RMI.
+ */
+public class MidiNewlineFixer extends JFrame {
+
+    private static final String APP_TITLE = "MidiNewlineFixer";
+
+    private final JTextField sourceField = new JTextField();
+    private final JTextField outputDirField = new JTextField();
+    private final JTextField extField = new JTextField(CommandLine.DEFAULT_EXTENSIONS);
+
+    private final JRadioButton radioCR = new JRadioButton("0D (CR - consigliato)", true);
+    private final JRadioButton radioLF = new JRadioButton("0A (LF)", false);
+
+    private final JCheckBox chkLyric = new JCheckBox("Lyric (FF 05)", true);
+    private final JCheckBox chkText = new JCheckBox("Text (FF 01)", true);
+    private final JCheckBox chkCrossEvent = new JCheckBox("Anche tra eventi consecutivi", true);
+    private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
+    private final JCheckBox chkBackup = new JCheckBox("Crea backup (.bak)", true);
+
+    private final JButton btnBrowseFile = new JButton("File...");
+    private final JButton btnBrowseDir = new JButton("Cartella...");
+    private final JButton btnBrowseOut = new JButton("Sfoglia...");
+    private final JButton btnClearOut = new JButton("Pulisci");
+
+    private final JButton btnAnalyze = new JButton("Analizza");
+    private final JButton btnFix = new JButton("Correggi");
+    private final JButton btnStop = new JButton("Stop");
+    private final JButton btnClear = new JButton("Pulisci lista");
+
+    private final JProgressBar progressBar = new JProgressBar(0, 100);
+    private final JLabel statusLabel = new JLabel("Trascina file o cartelle qui oppure seleziona un percorso.");
+
+    private final DefaultTableModel tableModel;
+    private final JTable resultsTable;
+
+    private SwingWorker<Void, RowResult> activeWorker;
+    private File lastDirectory;
+
+    private static final class RowResult {
+        final String file;
+        final String status;
+        final int fixes;
+        final String details;
+
+        RowResult(String file, String status, int fixes, String details) {
+            this.file = file;
+            this.status = status;
+            this.fixes = fixes;
+            this.details = details;
+        }
+    }
+
+    public MidiNewlineFixer() {
+        super(APP_TITLE + " - Fix doppi a capo MIDI/KAR/RMI");
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setMinimumSize(new Dimension(780, 540));
+        setPreferredSize(new Dimension(920, 620));
+
+        tableModel = new DefaultTableModel(new Object[]{"File", "Stato", "Correzioni", "Dettagli"}, 0) {
+            @Override
+            public boolean isCellEditable(int row, int col) {
+                return false;
+            }
+
+            @Override
+            public Class<?> getColumnClass(int col) {
+                return col == 2 ? Integer.class : String.class;
+            }
+        };
+        resultsTable = new JTable(tableModel);
+        resultsTable.setFillsViewportHeight(true);
+        resultsTable.setAutoCreateRowSorter(true);
+        resultsTable.setRowHeight(22);
+        resultsTable.getColumnModel().getColumn(0).setPreferredWidth(380);
+        resultsTable.getColumnModel().getColumn(1).setPreferredWidth(115);
+        resultsTable.getColumnModel().getColumn(2).setPreferredWidth(80);
+        resultsTable.getColumnModel().getColumn(3).setPreferredWidth(260);
+        resultsTable.getColumnModel().getColumn(1).setCellRenderer(new StatusCellRenderer());
+
+        buildUI();
+        wireActions();
+        installDropTarget(getContentPane());
+        installDropTarget(resultsTable);
+        installDropTarget(sourceField);
+
+        pack();
+        setLocationRelativeTo(null);
+    }
+
+    private void buildUI() {
+        JPanel root = new JPanel(new BorderLayout(8, 8));
+        root.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+        JPanel topPanel = new JPanel(new BorderLayout(8, 8));
+        topPanel.add(buildPathsPanel(), BorderLayout.NORTH);
+        topPanel.add(buildOptionsPanel(), BorderLayout.CENTER);
+        topPanel.add(buildActionsPanel(), BorderLayout.SOUTH);
+
+        JScrollPane tableScroll = new JScrollPane(resultsTable);
+        tableScroll.setBorder(BorderFactory.createTitledBorder("Risultati"));
+
+        JPanel bottomPanel = new JPanel(new BorderLayout(6, 4));
+        progressBar.setStringPainted(true);
+        progressBar.setString("");
+        bottomPanel.add(progressBar, BorderLayout.NORTH);
+        bottomPanel.add(statusLabel, BorderLayout.SOUTH);
+
+        root.add(topPanel, BorderLayout.NORTH);
+        root.add(tableScroll, BorderLayout.CENTER);
+        root.add(bottomPanel, BorderLayout.SOUTH);
+
+        setContentPane(root);
+    }
+
+    private JPanel buildPathsPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setBorder(BorderFactory.createTitledBorder("Percorsi"));
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(4, 4, 4, 4);
+        c.fill = GridBagConstraints.HORIZONTAL;
+
+        sourceField.setToolTipText("File MIDI o cartella da elaborare (supporta Drag & Drop)");
+        btnBrowseFile.setToolTipText("Seleziona uno o più file MIDI/KAR/RMI");
+        btnBrowseDir.setToolTipText("Seleziona una cartella contenente file MIDI");
+
+        outputDirField.setToolTipText("Lascia vuoto per sovrascrivere i file originali sul posto");
+        btnBrowseOut.setToolTipText("Scegli una cartella dove salvare i file corretti senza toccare gli originali");
+        btnClearOut.setToolTipText("Svuota la cartella di output (torna a sovrascrittura sul posto)");
+
+        c.gridx = 0; c.gridy = 0; c.weightx = 0;
+        p.add(new JLabel("File / Cartella:"), c);
+        c.gridx = 1; c.weightx = 1;
+        p.add(sourceField, c);
+        c.gridx = 2; c.weightx = 0;
+        p.add(btnBrowseFile, c);
+        c.gridx = 3;
+        p.add(btnBrowseDir, c);
+
+        c.gridx = 0; c.gridy = 1; c.weightx = 0;
+        p.add(new JLabel("Cartella output:"), c);
+        c.gridx = 1; c.weightx = 1;
+        p.add(outputDirField, c);
+        c.gridx = 2; c.weightx = 0;
+        p.add(btnBrowseOut, c);
+        c.gridx = 3;
+        p.add(btnClearOut, c);
+
+        return p;
+    }
+
+    private JPanel buildOptionsPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setBorder(BorderFactory.createTitledBorder("Opzioni"));
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(3, 6, 3, 6);
+        c.anchor = GridBagConstraints.WEST;
+
+        ButtonGroup group = new ButtonGroup();
+        group.add(radioCR);
+        group.add(radioLF);
+
+        radioCR.setToolTipText("Sostituisce 0D 0A e 0A 0D con un singolo byte 0D (CR)");
+        radioLF.setToolTipText("Sostituisce 0D 0A e 0A 0D con un singolo byte 0A (LF)");
+        chkLyric.setToolTipText("Correggi i meta-eventi Lyric (FF 05)");
+        chkText.setToolTipText("Correggi i meta-eventi Text (FF 01)");
+        chkCrossEvent.setToolTipText("Unisci anche le coppie 0D/0A divise tra la fine di un evento e l'inizio del successivo");
+        chkRecursive.setToolTipText("Scansiona anche tutte le sottocartelle");
+        chkBackup.setToolTipText("Crea una copia .bak del file originale prima di sovrascriverlo sul posto");
+        extField.setToolTipText("Estensioni da includere nelle cartelle, separate da virgola (* = tutti i file)");
+
+        JPanel targetRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        targetRow.add(new JLabel("Riduci 0D 0A / 0A 0D a:"));
+        targetRow.add(radioCR);
+        targetRow.add(radioLF);
+
+        JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        metaRow.add(new JLabel("Meta-eventi:"));
+        metaRow.add(chkLyric);
+        metaRow.add(chkText);
+        metaRow.add(chkCrossEvent);
+
+        JPanel fileRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        fileRow.add(chkRecursive);
+        fileRow.add(chkBackup);
+        fileRow.add(new JLabel("Estensioni:"));
+        extField.setColumns(20);
+        fileRow.add(extField);
+
+        c.gridx = 0; c.gridy = 0; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
+        p.add(targetRow, c);
+        c.gridy = 1;
+        p.add(metaRow, c);
+        c.gridy = 2;
+        p.add(fileRow, c);
+
+        return p;
+    }
+
+    private JPanel buildActionsPanel() {
+        JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        btnAnalyze.setToolTipText("Analizza i file senza modificarli per vedere quanti doppi a capo sono presenti");
+        btnFix.setToolTipText("Corregge i file eliminando i doppi a capo 0D 0A / 0A 0D");
+        btnStop.setToolTipText("Interrompe l'elaborazione in corso");
+        btnClear.setToolTipText("Pulisce la tabella dei risultati");
+        btnStop.setEnabled(false);
+
+        p.add(btnAnalyze);
+        p.add(btnFix);
+        p.add(btnStop);
+        p.add(btnClear);
+        return p;
+    }
+
+    private void wireActions() {
+        btnBrowseFile.addActionListener(e -> chooseFile());
+        btnBrowseDir.addActionListener(e -> chooseDirectory(sourceField, "Seleziona cartella sorgente"));
+        btnBrowseOut.addActionListener(e -> chooseDirectory(outputDirField, "Seleziona cartella di output"));
+        btnClearOut.addActionListener(e -> outputDirField.setText(""));
+
+        btnAnalyze.addActionListener(e -> startProcessing(true));
+        btnFix.addActionListener(e -> startProcessing(false));
+        btnStop.addActionListener(e -> {
+            if (activeWorker != null) {
+                activeWorker.cancel(true);
+            }
+        });
+        btnClear.addActionListener(e -> {
+            tableModel.setRowCount(0);
+            progressBar.setValue(0);
+            progressBar.setString("");
+            statusLabel.setText("Lista pulita.");
+        });
+    }
+
+    private void chooseFile() {
+        JFileChooser fc = new JFileChooser(lastDirectory);
+        fc.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        fc.setMultiSelectionEnabled(false);
+        fc.setFileFilter(new FileNameExtensionFilter(
+                "File MIDI e derivati (*.mid, *.midi, *.kar, *.rmi, *.sty)",
+                "mid", "midi", "kar", "rmi", "sty", "prs", "sst"));
+        if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            File f = fc.getSelectedFile();
+            lastDirectory = f.getParentFile();
+            sourceField.setText(f.getAbsolutePath());
+        }
+    }
+
+    private void chooseDirectory(JTextField targetField, String title) {
+        JFileChooser fc = new JFileChooser(lastDirectory);
+        fc.setDialogTitle(title);
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            File d = fc.getSelectedFile();
+            lastDirectory = d;
+            targetField.setText(d.getAbsolutePath());
+        }
+    }
+
+    private void installDropTarget(Component comp) {
+        new DropTarget(comp, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public void drop(DropTargetDropEvent dtde) {
+                try {
+                    dtde.acceptDrop(DnDConstants.ACTION_COPY);
+                    if (dtde.getTransferable().isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                        List<File> files = (List<File>) dtde.getTransferable()
+                                .getTransferData(DataFlavor.javaFileListFlavor);
+                        if (files != null && !files.isEmpty()) {
+                            File first = files.get(0);
+                            lastDirectory = first.isDirectory() ? first : first.getParentFile();
+                            if (files.size() == 1) {
+                                sourceField.setText(first.getAbsolutePath());
+                            } else {
+                                StringBuilder sb = new StringBuilder();
+                                for (int i = 0; i < files.size(); i++) {
+                                    if (i > 0) sb.append(';');
+                                    sb.append(files.get(i).getAbsolutePath());
+                                }
+                                sourceField.setText(sb.toString());
+                            }
+                            statusLabel.setText("Selezionato via Drag & Drop: " + files.size()
+                                    + (files.size() == 1 ? " elemento." : " elementi."));
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }, true);
+    }
+
+    private void startProcessing(final boolean dryRun) {
+        String srcText = sourceField.getText().trim();
+        if (srcText.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Seleziona prima un file o una cartella sorgente.",
+                    APP_TITLE, JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!chkLyric.isSelected() && !chkText.isSelected()) {
+            JOptionPane.showMessageDialog(this,
+                    "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01).",
+                    APP_TITLE, JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        final List<Path> inputs = new ArrayList<Path>();
+        for (String part : srcText.split(";")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                inputs.add(Paths.get(trimmed));
+            }
+        }
+        if (inputs.isEmpty()) {
+            return;
+        }
+
+        final String outText = outputDirField.getText().trim();
+        final Path outDir = outText.isEmpty() ? null : Paths.get(outText);
+        final boolean recursive = chkRecursive.isSelected();
+        final Set<String> extensions = CommandLine.parseExtensions(extField.getText());
+
+        final MidiFixer.Options options = new MidiFixer.Options();
+        options.targetByte = radioCR.isSelected() ? MidiFixer.CR : MidiFixer.LF;
+        options.fixLyric = chkLyric.isSelected();
+        options.fixText = chkText.isSelected();
+        options.fixCrossEvent = chkCrossEvent.isSelected();
+        options.dryRun = dryRun;
+        options.createBackup = chkBackup.isSelected();
+
+        tableModel.setRowCount(0);
+        setBusy(true);
+        progressBar.setIndeterminate(true);
+        progressBar.setString("Ricerca file...");
+        statusLabel.setText("Scansione dei file in corso...");
+
+        activeWorker = new SwingWorker<Void, RowResult>() {
+            private int totalFiles = 0;
+            private int processedFiles = 0;
+            private int affectedFiles = 0;
+            private int totalFixes = 0;
+            private int errorFiles = 0;
+            private String fatalError = null;
+
+            @Override
+            protected Void doInBackground() {
+                List<CommandLine.FileEntry> entries;
+                try {
+                    entries = CommandLine.collectFiles(inputs, recursive, extensions);
+                } catch (IOException e) {
+                    fatalError = e.getMessage();
+                    return null;
+                }
+
+                totalFiles = entries.size();
+                SwingUtilities.invokeLater(() -> {
+                    progressBar.setIndeterminate(false);
+                    progressBar.setMaximum(Math.max(1, totalFiles));
+                    progressBar.setValue(0);
+                });
+
+                for (CommandLine.FileEntry entry : entries) {
+                    if (isCancelled()) {
+                        break;
+                    }
+                    String displayPath = (entry.baseDir != null)
+                            ? entry.baseDir.relativize(entry.inputFile).toString()
+                            : entry.inputFile.getFileName().toString();
+                    try {
+                        Path outPath = entry.resolveOutput(outDir);
+                        MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                        if (!res.validMidi) {
+                            errorFiles++;
+                            publish(new RowResult(displayPath, "Errore", 0, res.error));
+                        } else if (res.totalFixes() > 0) {
+                            affectedFiles++;
+                            totalFixes += res.totalFixes();
+                            String status = dryRun ? "Da correggere" : "Corretto";
+                            publish(new RowResult(displayPath, status, res.totalFixes(),
+                                    CommandLine.formatDetails(res)));
+                        } else {
+                            publish(new RowResult(displayPath, "OK", 0,
+                                    res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
+                        }
+                    } catch (IOException e) {
+                        errorFiles++;
+                        publish(new RowResult(displayPath, "Errore", 0, e.getMessage()));
+                    }
+
+                    processedFiles++;
+                    final int done = processedFiles;
+                    SwingUtilities.invokeLater(() -> {
+                        progressBar.setValue(done);
+                        progressBar.setString(done + " / " + totalFiles);
+                    });
+                }
+                return null;
+            }
+
+            @Override
+            protected void process(List<RowResult> chunks) {
+                for (RowResult r : chunks) {
+                    tableModel.addRow(new Object[]{r.file, r.status, Integer.valueOf(r.fixes), r.details});
+                }
+            }
+
+            @Override
+            protected void done() {
+                setBusy(false);
+                progressBar.setIndeterminate(false);
+                if (fatalError != null) {
+                    progressBar.setString("Errore");
+                    statusLabel.setText("Errore: " + fatalError);
+                    JOptionPane.showMessageDialog(MidiNewlineFixer.this,
+                            fatalError, APP_TITLE, JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+                if (totalFiles == 0) {
+                    progressBar.setValue(0);
+                    progressBar.setString("0 file");
+                    statusLabel.setText("Nessun file corrispondente trovato.");
+                    return;
+                }
+                String state = isCancelled() ? "Interrotto" : (dryRun ? "Analisi completata" : "Completato");
+                String affectedLabel = dryRun ? "da correggere" : "corretti";
+                statusLabel.setText(state + " — Totale: " + processedFiles + "/" + totalFiles
+                        + " | " + affectedLabel + ": " + affectedFiles
+                        + " | Correzioni: " + totalFixes
+                        + " | Errori: " + errorFiles);
+            }
+        };
+        activeWorker.execute();
+    }
+
+    private void setBusy(boolean busy) {
+        btnAnalyze.setEnabled(!busy);
+        btnFix.setEnabled(!busy);
+        btnStop.setEnabled(busy);
+        btnBrowseFile.setEnabled(!busy);
+        btnBrowseDir.setEnabled(!busy);
+        btnBrowseOut.setEnabled(!busy);
+        btnClearOut.setEnabled(!busy);
+        sourceField.setEnabled(!busy);
+        outputDirField.setEnabled(!busy);
+        extField.setEnabled(!busy);
+        radioCR.setEnabled(!busy);
+        radioLF.setEnabled(!busy);
+        chkLyric.setEnabled(!busy);
+        chkText.setEnabled(!busy);
+        chkCrossEvent.setEnabled(!busy);
+        chkRecursive.setEnabled(!busy);
+        chkBackup.setEnabled(!busy);
+    }
+
+    private static final class StatusCellRenderer extends DefaultTableCellRenderer {
+        private static final Color COLOR_FIXED = new Color(0, 128, 0);
+        private static final Color COLOR_PENDING = new Color(180, 95, 0);
+        private static final Color COLOR_ERROR = new Color(190, 0, 0);
+        private static final Color COLOR_OK = new Color(90, 90, 90);
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                       boolean hasFocus, int row, int column) {
+            Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            if (!isSelected && value != null) {
+                String s = value.toString();
+                if ("Corretto".equals(s)) {
+                    c.setForeground(COLOR_FIXED);
+                } else if ("Da correggere".equals(s)) {
+                    c.setForeground(COLOR_PENDING);
+                } else if ("Errore".equals(s)) {
+                    c.setForeground(COLOR_ERROR);
+                } else {
+                    c.setForeground(COLOR_OK);
+                }
+            }
+            return c;
+        }
+    }
+
+    public static void main(String[] args) {
+        if (args != null && args.length > 0) {
+            int code = CommandLine.run(args);
+            System.exit(code);
+            return;
+        }
+
+        SwingUtilities.invokeLater(() -> {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception ignored) {}
+            new MidiNewlineFixer().setVisible(true);
+        });
+    }
+}

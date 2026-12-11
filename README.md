@@ -1,2 +1,38 @@
 # MidiNewlineFixer
-Fixa doppi a capo (CRLF 0D 0A / 0A 0D) nei meta-eventi Text e Lyric di file MIDI/KAR/RMI (Java Swing + CLI)
+
+Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai meta-eventi **Lyric** (`FF 05`) e **Text** (`FF 01`) nei file MIDI e derivati (`.mid`, `.midi`, `.kar`, `.rmi`, style Yamaha `.sty`/`.prs`/`.sst`, ecc.).
+
+## Cosa fa
+
+- Riduce le coppie `0D 0A` (CRLF) e `0A 0D` (LFCR) a un singolo `0D` (CR, default) oppure `0A` (LF).
+- Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
+- Lascia intatti i singoli `0D` o `0A`, il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
+- Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
+
+## Uso
+
+### Interfaccia grafica (GUI)
+```bash
+java -jar MidiNewlineFixer.jar
+```
+Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
+
+### Riga di comando (CLI)
+```bash
+java -jar MidiNewlineFixer.jar [opzioni] <file|cartella>...
+```
+Opzioni principali:
+- `-target <cr|lf>`: carattere risultante (default: `cr` = `0D`)
+- `-ext <lista>`: estensioni nelle cartelle (default: `mid,midi,kar,rmi`; `*` = tutte)
+- `-no-recursive`: non scendere nelle sottocartelle
+- `-no-lyric` / `-no-text`: disattiva `FF 05` o `FF 01`
+- `-no-cross-event`: non unire `0D`/`0A` divisi tra due eventi consecutivi
+- `-dry-run`: solo analisi senza scrivere su disco
+- `-backup`: crea copia `.bak` prima di sovrascrivere
+- `-out <cartella>`: salva i file corretti in una cartella di output
+- `-q`: mostra solo i file modificati/con errori e il riepilogo
+
+## Compilazione
+
+- **Linux / macOS**: `./build.sh` genera `MidiNewlineFixer.jar` (compatibile Java 8+).
+- **Windows**: `build.bat` genera `MidiNewlineFixer.jar` e, con JDK 17+ (`jpackage`), `dist\MidiNewlineFixer\MidiNewlineFixer.exe`.

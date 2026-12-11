@@ -1,0 +1,304 @@
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Command-line interface and shared file-discovery utilities for MidiNewlineFixer.
+ */
+public final class CommandLine {
+
+    public static final String DEFAULT_EXTENSIONS = "mid, midi, kar, rmi";
+
+    private CommandLine() {}
+
+    public static Set<String> parseExtensions(String spec) {
+        Set<String> set = new HashSet<String>();
+        if (spec == null || spec.trim().isEmpty()) {
+            return set;
+        }
+        String[] parts = spec.split("[,;\\s]+");
+        for (String p : parts) {
+            String s = p.trim().toLowerCase(Locale.ROOT);
+            if (s.isEmpty()) {
+                continue;
+            }
+            if (s.equals("*") || s.equals("*.*")) {
+                set.clear();
+                return set;
+            }
+            while (s.startsWith(".")) {
+                s = s.substring(1);
+            }
+            if (!s.isEmpty()) {
+                set.add(s);
+            }
+        }
+        return set;
+    }
+
+    public static boolean matchesExtensions(Path file, Set<String> extensions) {
+        if (extensions == null || extensions.isEmpty()) {
+            return true;
+        }
+        Path namePath = file.getFileName();
+        if (namePath == null) {
+            return false;
+        }
+        String name = namePath.toString().toLowerCase(Locale.ROOT);
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return false;
+        }
+        return extensions.contains(name.substring(dot + 1));
+    }
+
+    public static final class FileEntry {
+        public final Path inputFile;
+        public final Path baseDir;
+
+        public FileEntry(Path inputFile, Path baseDir) {
+            this.inputFile = inputFile;
+            this.baseDir = baseDir;
+        }
+
+        public Path resolveOutput(Path outDir) {
+            if (outDir == null) {
+                return null;
+            }
+            if (baseDir != null) {
+                Path rel = baseDir.relativize(inputFile);
+                return outDir.resolve(rel);
+            }
+            return outDir.resolve(inputFile.getFileName());
+        }
+    }
+
+    public static List<FileEntry> collectFiles(List<Path> inputs, boolean recursive,
+                                               final Set<String> extensions) throws IOException {
+        final List<FileEntry> result = new ArrayList<FileEntry>();
+        final Set<Path> seen = new HashSet<Path>();
+
+        for (final Path input : inputs) {
+            if (!Files.exists(input)) {
+                throw new IOException("Percorso non trovato: " + input);
+            }
+            if (Files.isRegularFile(input)) {
+                Path norm = input.toAbsolutePath().normalize();
+                if (seen.add(norm)) {
+                    result.add(new FileEntry(input, null));
+                }
+            } else if (Files.isDirectory(input)) {
+                if (recursive) {
+                    Files.walkFileTree(input, new SimpleFileVisitor<Path>() {
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            if (attrs.isRegularFile() && matchesExtensions(file, extensions)) {
+                                Path norm = file.toAbsolutePath().normalize();
+                                if (seen.add(norm)) {
+                                    result.add(new FileEntry(file, input));
+                                }
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+                } else {
+                    try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(input)) {
+                        for (Path file : ds) {
+                            if (Files.isRegularFile(file) && matchesExtensions(file, extensions)) {
+                                Path norm = file.toAbsolutePath().normalize();
+                                if (seen.add(norm)) {
+                                    result.add(new FileEntry(file, input));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Collections.sort(result, new Comparator<FileEntry>() {
+            @Override
+            public int compare(FileEntry a, FileEntry b) {
+                return a.inputFile.toString().compareToIgnoreCase(b.inputFile.toString());
+            }
+        });
+        return result;
+    }
+
+    public static int run(String[] args) {
+        MidiFixer.Options options = new MidiFixer.Options();
+        options.createBackup = false; // CLI defaults to no backup unless -backup is passed
+        boolean recursive = true;
+        boolean quiet = false;
+        String extSpec = DEFAULT_EXTENSIONS;
+        Path outDir = null;
+        List<Path> inputs = new ArrayList<Path>();
+
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (arg.equals("-h") || arg.equals("--help") || arg.equals("/?")) {
+                printHelp();
+                return 0;
+            } else if (arg.equals("-r") || arg.equals("--recursive")) {
+                recursive = true;
+            } else if (arg.equals("-no-recursive") || arg.equals("--no-recursive")) {
+                recursive = false;
+            } else if (arg.equals("-dry-run") || arg.equals("--dry-run") || arg.equals("-check") || arg.equals("--check")) {
+                options.dryRun = true;
+            } else if (arg.equals("-backup") || arg.equals("--backup")) {
+                options.createBackup = true;
+            } else if (arg.equals("-no-lyric") || arg.equals("--no-lyric")) {
+                options.fixLyric = false;
+            } else if (arg.equals("-no-text") || arg.equals("--no-text")) {
+                options.fixText = false;
+            } else if (arg.equals("-no-cross-event") || arg.equals("--no-cross-event")) {
+                options.fixCrossEvent = false;
+            } else if (arg.equals("-q") || arg.equals("--quiet")) {
+                quiet = true;
+            } else if (arg.equals("-target") || arg.equals("--target")) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Errore: manca il valore per " + arg + " (atteso: cr|lf|0d|0a)");
+                    return 2;
+                }
+                String v = args[++i].trim().toLowerCase(Locale.ROOT);
+                if (v.equals("cr") || v.equals("0d") || v.equals("0x0d")) {
+                    options.targetByte = MidiFixer.CR;
+                } else if (v.equals("lf") || v.equals("0a") || v.equals("0x0a")) {
+                    options.targetByte = MidiFixer.LF;
+                } else {
+                    System.err.println("Errore: valore -target non valido: " + v + " (usa cr/0d oppure lf/0a)");
+                    return 2;
+                }
+            } else if (arg.equals("-ext") || arg.equals("--ext")) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                extSpec = args[++i];
+            } else if (arg.equals("-out") || arg.equals("--out")) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                outDir = Paths.get(args[++i]);
+            } else if (arg.startsWith("-")) {
+                System.err.println("Opzione sconosciuta: " + arg);
+                printHelp();
+                return 2;
+            } else {
+                inputs.add(Paths.get(arg));
+            }
+        }
+
+        if (inputs.isEmpty()) {
+            printHelp();
+            return 2;
+        }
+        if (!options.fixLyric && !options.fixText) {
+            System.err.println("Errore: almeno uno tra Lyric (FF 05) e Text (FF 01) deve essere attivo.");
+            return 2;
+        }
+
+        Set<String> extensions = parseExtensions(extSpec);
+        List<FileEntry> files;
+        try {
+            files = collectFiles(inputs, recursive, extensions);
+        } catch (IOException e) {
+            System.err.println("Errore: " + e.getMessage());
+            return 1;
+        }
+
+        if (files.isEmpty()) {
+            System.out.println("Nessun file trovato.");
+            return 0;
+        }
+
+        int total = files.size();
+        int affected = 0;
+        int totalFixes = 0;
+        int errors = 0;
+
+        for (FileEntry entry : files) {
+            try {
+                Path outPath = entry.resolveOutput(outDir);
+                MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                if (!res.validMidi) {
+                    errors++;
+                    System.err.println("[ERRORE] " + entry.inputFile + " -> " + res.error);
+                } else if (res.totalFixes() > 0) {
+                    affected++;
+                    totalFixes += res.totalFixes();
+                    String tag = options.dryRun ? "[DA CORREGGERE]" : "[CORRETTO]";
+                    System.out.println(tag + " " + entry.inputFile + " -> " + formatDetails(res));
+                } else if (!quiet) {
+                    System.out.println("[OK] " + entry.inputFile + " -> nessun doppio a capo");
+                }
+            } catch (IOException e) {
+                errors++;
+                System.err.println("[ERRORE] " + entry.inputFile + " -> " + e.getMessage());
+            }
+        }
+
+        String verb = options.dryRun ? "Da correggere" : "Corretti";
+        System.out.println("Riepilogo: " + total + " file analizzati, " + affected + " " + verb.toLowerCase(Locale.ROOT)
+                + ", " + totalFixes + " correzioni totali, " + errors + " errori.");
+        return errors > 0 ? 1 : 0;
+    }
+
+    public static String formatDetails(MidiFixer.Result res) {
+        StringBuilder sb = new StringBuilder();
+        if (res.lyricFixes > 0) {
+            sb.append("Lyric: ").append(res.lyricFixes);
+        }
+        if (res.textFixes > 0) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append("Text: ").append(res.textFixes);
+        }
+        if (res.crossEventFixes > 0) {
+            sb.append(" (tra eventi: ").append(res.crossEventFixes).append(")");
+        }
+        if (res.riffMidi) {
+            sb.append(" [RIFF-MIDI]");
+        }
+        return sb.toString();
+    }
+
+    private static void printHelp() {
+        System.out.println("MidiNewlineFixer - Rimuove doppi a capo (0D 0A / 0A 0D) nei file MIDI/KAR/RMI");
+        System.out.println();
+        System.out.println("Uso:");
+        System.out.println("  java -jar MidiNewlineFixer.jar                         Avvia la GUI Swing");
+        System.out.println("  java -jar MidiNewlineFixer.jar [opzioni] <file|dir>... Esegue da riga di comando");
+        System.out.println();
+        System.out.println("Opzioni:");
+        System.out.println("  -target <cr|lf>    Byte finale al posto di 0D 0A / 0A 0D (default: cr = 0D)");
+        System.out.println("  -ext <lista>       Estensioni da elaborare nelle cartelle (default: mid,midi,kar,rmi; * = tutte)");
+        System.out.println("  -no-recursive      Non scendere nelle sottocartelle");
+        System.out.println("  -no-lyric          Non modificare i meta-eventi Lyric (FF 05)");
+        System.out.println("  -no-text           Non modificare i meta-eventi Text (FF 01)");
+        System.out.println("  -no-cross-event    Non unire 0D/0A divisi tra due eventi consecutivi");
+        System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
+        System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
+        System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");
+        System.out.println("  -q, --quiet        Mostra solo i file modificati/con errori e il riepilogo");
+        System.out.println("  -h, --help         Mostra questo aiuto");
+    }
+}
