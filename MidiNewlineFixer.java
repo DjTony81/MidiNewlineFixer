@@ -348,14 +348,26 @@ public class MidiNewlineFixer extends JFrame {
         }
 
         final List<Path> inputs = new ArrayList<Path>();
-        Path singlePath = Paths.get(srcText);
-        if (java.nio.file.Files.exists(singlePath)) {
-            inputs.add(singlePath);
-        } else {
+        boolean addedSingle = false;
+        try {
+            Path singlePath = Paths.get(srcText);
+            if (java.nio.file.Files.exists(singlePath)) {
+                inputs.add(singlePath);
+                addedSingle = true;
+            }
+        } catch (java.nio.file.InvalidPathException ignored) {}
+        if (!addedSingle) {
             for (String part : srcText.split(";")) {
                 String trimmed = part.trim();
                 if (!trimmed.isEmpty()) {
-                    inputs.add(Paths.get(trimmed));
+                    try {
+                        inputs.add(Paths.get(trimmed));
+                    } catch (java.nio.file.InvalidPathException ex) {
+                        JOptionPane.showMessageDialog(this,
+                                "Percorso non valido: " + trimmed,
+                                APP_TITLE, JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
                 }
             }
         }
