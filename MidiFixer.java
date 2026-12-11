@@ -103,11 +103,14 @@ public final class MidiFixer {
         Path target = (outputFile != null) ? outputFile : inputFile;
         boolean inPlace = target.toAbsolutePath().normalize()
                 .equals(inputFile.toAbsolutePath().normalize());
+        if (inPlace && Files.isSymbolicLink(inputFile)) {
+            target = inputFile.toRealPath();
+        }
 
         if (inPlace && options.createBackup) {
-            Path backup = inputFile.resolveSibling(inputFile.getFileName().toString() + ".bak");
+            Path backup = target.resolveSibling(target.getFileName().toString() + ".bak");
             if (!Files.exists(backup)) {
-                Files.copy(inputFile, backup, StandardCopyOption.COPY_ATTRIBUTES);
+                Files.copy(target, backup, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
 
@@ -157,7 +160,7 @@ public final class MidiFixer {
         while (pos + 8 <= riffEnd) {
             boolean isData = matchesAscii(data, pos, "data");
             long chunkLenLong = readUInt32LE(data, pos + 4);
-            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > data.length) {
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > riffEnd) {
                 body.write(data, pos, riffEnd - pos);
                 pos = riffEnd;
                 break;
@@ -443,7 +446,7 @@ public final class MidiFixer {
             }
 
             // 2. Cross-event boundary pair with previous event of the same metaType
-            if (options.fixCrossEvent) {
+            if (options.fixCrossEvent && !ir.leadingPaired) {
                 TrackEvent prev = (ev.metaType == META_LYRIC) ? lastLyric : lastText;
                 if (prev != null && !prev.removed && !prev.trailingPaired
                         && prev.payload.length > 0 && ev.payload.length > 0) {
@@ -542,11 +545,13 @@ public final class MidiFixer {
     private static final class IntraResult {
         final byte[] bytes;
         final int fixes;
+        final boolean leadingPaired;
         final boolean trailingPaired;
 
-        IntraResult(byte[] bytes, int fixes, boolean trailingPaired) {
+        IntraResult(byte[] bytes, int fixes, boolean leadingPaired, boolean trailingPaired) {
             this.bytes = bytes;
             this.fixes = fixes;
+            this.leadingPaired = leadingPaired;
             this.trailingPaired = trailingPaired;
         }
     }
@@ -554,12 +559,13 @@ public final class MidiFixer {
     private static IntraResult collapseIntraEvent(byte[] payload, byte target) {
         int len = payload.length;
         if (len < 2) {
-            return new IntraResult(payload, 0, false);
+            return new IntraResult(payload, 0, false, false);
         }
 
         int fixes = 0;
         byte[] buf = null;
         int outPos = 0;
+        boolean firstWasCollapsed = false;
         boolean lastWasCollapsed = false;
 
         int i = 0;
@@ -568,6 +574,9 @@ public final class MidiFixer {
             if (i + 1 < len) {
                 byte b1 = payload[i + 1];
                 if ((b0 == CR && b1 == LF) || (b0 == LF && b1 == CR)) {
+                    if (i == 0) {
+                        firstWasCollapsed = true;
+                    }
                     if (buf == null) {
                         buf = new byte[len];
                         System.arraycopy(payload, 0, buf, 0, i);
@@ -588,9 +597,9 @@ public final class MidiFixer {
         }
 
         if (fixes == 0) {
-            return new IntraResult(payload, 0, false);
+            return new IntraResult(payload, 0, false, false);
         }
-        return new IntraResult(Arrays.copyOf(buf, outPos), fixes, lastWasCollapsed);
+        return new IntraResult(Arrays.copyOf(buf, outPos), fixes, firstWasCollapsed, lastWasCollapsed);
     }
 
     private static final class VlqResult {

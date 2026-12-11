@@ -348,10 +348,15 @@ public class MidiNewlineFixer extends JFrame {
         }
 
         final List<Path> inputs = new ArrayList<Path>();
-        for (String part : srcText.split(";")) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()) {
-                inputs.add(Paths.get(trimmed));
+        Path singlePath = Paths.get(srcText);
+        if (java.nio.file.Files.exists(singlePath)) {
+            inputs.add(singlePath);
+        } else {
+            for (String part : srcText.split(";")) {
+                String trimmed = part.trim();
+                if (!trimmed.isEmpty()) {
+                    inputs.add(Paths.get(trimmed));
+                }
             }
         }
         if (inputs.isEmpty()) {
@@ -402,6 +407,7 @@ public class MidiNewlineFixer extends JFrame {
                     progressBar.setValue(0);
                 });
 
+                java.util.Set<Path> usedOutputs = new java.util.HashSet<Path>();
                 for (CommandLine.FileEntry entry : entries) {
                     if (isCancelled()) {
                         break;
@@ -411,6 +417,18 @@ public class MidiNewlineFixer extends JFrame {
                             : entry.inputFile.getFileName().toString();
                     try {
                         Path outPath = entry.resolveOutput(outDir);
+                        if (outPath != null && !usedOutputs.add(outPath.toAbsolutePath().normalize())) {
+                            errorFiles++;
+                            publish(new RowResult(displayPath, "Errore", 0,
+                                    "Conflitto di destinazione in output: " + outPath));
+                            processedFiles++;
+                            final int done = processedFiles;
+                            SwingUtilities.invokeLater(() -> {
+                                progressBar.setValue(done);
+                                progressBar.setString(done + " / " + totalFiles);
+                            });
+                            continue;
+                        }
                         MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
                         if (!res.validMidi) {
                             errorFiles++;

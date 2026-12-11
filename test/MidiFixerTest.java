@@ -23,10 +23,12 @@ public class MidiFixerTest {
         testOtherMetaEventsUntouched();
         testCrossEventBoundaryAndTiming();
         testCrossEventDoublePairGuard();
+        testLeadingCollapsedPairDoesNotEatPrevStandalone();
         testVlqLengthShrink128To127();
         testRunningStatusAndNonMTrkChunkPreserved();
         testRiffMidiContainerAndPadding();
         testCliDryRunBackupAndOutDir();
+        testCliMissingValueAndOutputCollision();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -295,6 +297,55 @@ public class MidiFixerTest {
                     "in-place file fixed");
         } finally {
             deleteTree(tmpDir);
+            deleteTree(outDir);
+        }
+        passed++;
+    }
+
+    private static void testLeadingCollapsedPairDoesNotEatPrevStandalone() throws Exception {
+        // Event 1 ends with standalone LF ("\n"); Event 2 starts with CRLF ("\r\nB").
+        // Event 2 collapses "\r\n" -> "\r", which must NOT then pair with Event 1's standalone "\n".
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "A\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r\nB".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertEquals(1, res.lyricFixes, "only intra-event fix");
+        assertEquals(0, res.crossEventFixes, "no cross-event fix");
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        Track t = seq.getTracks()[0];
+        assertEquals("A\n", metaText(t.get(0)), "ev 0 keeps standalone LF");
+        assertEquals("\rB", metaText(t.get(1)), "ev 1 collapsed to CR");
+        passed++;
+    }
+
+    private static void testCliMissingValueAndOutputCollision() throws Exception {
+        Path tmpA = Files.createTempDirectory("mnf-col-a-");
+        Path tmpB = Files.createTempDirectory("mnf-col-b-");
+        Path outDir = Files.createTempDirectory("mnf-col-out-");
+        try {
+            byte[] smf = buildSmf(buildTrack(
+                    metaEvent(0, 0x05, "Uno\r\nDue".getBytes(StandardCharsets.ISO_8859_1)),
+                    endOfTrack(0)
+            ));
+            Path f1 = tmpA.resolve("dup.mid");
+            Path f2 = tmpB.resolve("dup.mid");
+            Files.write(f1, smf);
+            Files.write(f2, smf);
+
+            // Missing option value before -dry-run must return exit code 2 and leave file untouched
+            int rcMissing = CommandLine.run(new String[]{"-ext", "-dry-run", f1.toString()});
+            assertEquals(2, rcMissing, "missing -ext value returns 2");
+            assertTrue(Arrays.equals(smf, Files.readAllBytes(f1)), "file untouched on arg error");
+
+            // Output collision must return exit code 1 (second file rejected instead of silent overwrite)
+            int rcCol = CommandLine.run(new String[]{"-out", outDir.toString(), "-q", f1.toString(), f2.toString()});
+            assertEquals(1, rcCol, "output collision returns 1");
+        } finally {
+            deleteTree(tmpA);
+            deleteTree(tmpB);
             deleteTree(outDir);
         }
         passed++;
