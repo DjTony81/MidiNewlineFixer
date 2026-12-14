@@ -29,6 +29,7 @@ public class MidiFixerTest {
         testRiffMidiContainerAndPadding();
         testCliDryRunBackupAndOutDir();
         testCliMissingValueAndOutputCollision();
+        testBuildPreviewBeforeAndAfter();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -348,6 +349,31 @@ public class MidiFixerTest {
             deleteTree(tmpB);
             deleteTree(outDir);
         }
+        passed++;
+    }
+
+    private static void testBuildPreviewBeforeAndAfter() {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Nel blu\r\ndipinto di blu\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "\nfelice di stare lass\u00f9".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        MidiFixer.PreviewData p = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertTrue(p.fixResult.validMidi, "preview validMidi");
+        assertEquals(2, p.fixResult.lyricFixes, "preview lyricFixes");
+        assertEquals(1, p.fixResult.crossEventFixes, "preview crossEventFixes");
+        // Before: 0D 0A -> two \n (blank line), plus cross-event 0D + 0A -> two \n (blank line)
+        assertEquals("Nel blu\n\ndipinto di blu\n\nfelice di stare lass\u00f9", p.beforeText, "beforeText");
+        assertEquals(5, p.beforeLines, "beforeLines");
+        // After: each pair collapsed to one CR -> single \n
+        assertEquals("Nel blu\ndipinto di blu\nfelice di stare lass\u00f9", p.afterText, "afterText");
+        assertEquals(3, p.afterLines, "afterLines");
+        assertEquals("Nel blu[0D]\n[0A]\ndipinto di blu[0D]\n[0A]\nfelice di stare lass\u00f9",
+                p.beforeMarkers, "beforeMarkers");
+        assertEquals("Nel blu[0D]\ndipinto di blu[0D]\nfelice di stare lass\u00f9",
+                p.afterMarkers, "afterMarkers");
         passed++;
     }
 
