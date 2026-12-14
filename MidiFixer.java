@@ -11,6 +11,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Byte-preserving parser and fixer for Standard MIDI Files (SMF: .mid, .midi, .kar,
@@ -107,7 +110,12 @@ public final class MidiFixer {
         if (!res.validMidi || res.totalFixes() == 0 || options.dryRun) {
             return res;
         }
+        saveBytesToFile(inputFile, outputFile, res.outputBytes, options.createBackup);
+        return res;
+    }
 
+    public static void saveBytesToFile(Path inputFile, Path outputFile, byte[] outBytes,
+                                       boolean createBackup) throws IOException {
         Path target = (outputFile != null) ? outputFile : inputFile;
         boolean inPlace = target.toAbsolutePath().normalize()
                 .equals(inputFile.toAbsolutePath().normalize());
@@ -115,7 +123,7 @@ public final class MidiFixer {
             target = inputFile.toRealPath();
         }
 
-        if (inPlace && options.createBackup) {
+        if (inPlace && createBackup) {
             Path backup = target.resolveSibling(target.getFileName().toString() + ".bak");
             if (!Files.exists(backup)) {
                 Files.copy(target, backup, StandardCopyOption.COPY_ATTRIBUTES);
@@ -129,7 +137,7 @@ public final class MidiFixer {
 
         Path tmp = Files.createTempFile(parent, ".mnf-", ".tmp");
         try {
-            Files.write(tmp, res.outputBytes);
+            Files.write(tmp, outBytes);
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
@@ -141,8 +149,6 @@ public final class MidiFixer {
             } catch (IOException ignored) {}
             throw e;
         }
-
-        return res;
     }
 
     private static Result fixRiffMidi(byte[] data, Options options) {
@@ -557,6 +563,28 @@ public final class MidiFixer {
             }
         }
 
+        // 3. Final pass: convert any remaining standalone non-target newline bytes (0A -> 0D)
+        for (int idx = 0; idx < events.size(); idx++) {
+            TrackEvent ev = events.get(idx);
+            if (!ev.isTargetMeta || ev.removed || ev.payload.length == 0) {
+                continue;
+            }
+            int converted = 0;
+            for (int k = 0; k < ev.payload.length; k++) {
+                if (isNewline(ev.payload[k]) && ev.payload[k] != target) {
+                    ev.payload[k] = target;
+                    converted++;
+                }
+            }
+            if (converted > 0) {
+                if (ev.metaType == META_LYRIC) {
+                    tr.lyricFixes += converted;
+                } else {
+                    tr.textFixes += converted;
+                }
+            }
+        }
+
         if (tr.lyricFixes + tr.textFixes == 0) {
             tr.modified = false;
             return tr;
@@ -770,8 +798,36 @@ public final class MidiFixer {
                 | ((long) (data[offset + 3] & 0xFF) << 24);
     }
 
+    public static final class PreviewEvent {
+        public final long tick;
+        public final int trackIndex;
+        public final int eventIndex;
+        public final int seq;
+        public final int metaType;
+        public final boolean chord;
+        public final byte[] payload;
+
+        public PreviewEvent(long tick, int trackIndex, int eventIndex, int seq,
+                            int metaType, boolean chord, byte[] payload) {
+            this.tick = tick;
+            this.trackIndex = trackIndex;
+            this.eventIndex = eventIndex;
+            this.seq = seq;
+            this.metaType = metaType;
+            this.chord = chord;
+            this.payload = payload;
+        }
+
+        public long key() {
+            return (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
+        }
+    }
+
     public static final class PreviewData {
         public final Result fixResult;
+        public final byte[] baseAfterBytes;
+        public final List<PreviewEvent> beforeEvents;
+        public final List<PreviewEvent> afterEvents;
         public final String beforeText;
         public final String afterText;
         public final String beforeMarkers;
@@ -779,11 +835,17 @@ public final class MidiFixer {
         public final int beforeLines;
         public final int afterLines;
         public final int eventCount;
+        public final int hiddenChordCount;
 
-        public PreviewData(Result fixResult, String beforeText, String afterText,
+        public PreviewData(Result fixResult, byte[] baseAfterBytes,
+                           List<PreviewEvent> beforeEvents, List<PreviewEvent> afterEvents,
+                           String beforeText, String afterText,
                            String beforeMarkers, String afterMarkers,
-                           int beforeLines, int afterLines, int eventCount) {
+                           int beforeLines, int afterLines, int eventCount, int hiddenChordCount) {
             this.fixResult = fixResult;
+            this.baseAfterBytes = baseAfterBytes;
+            this.beforeEvents = beforeEvents;
+            this.afterEvents = afterEvents;
             this.beforeText = beforeText;
             this.afterText = afterText;
             this.beforeMarkers = beforeMarkers;
@@ -791,10 +853,21 @@ public final class MidiFixer {
             this.beforeLines = beforeLines;
             this.afterLines = afterLines;
             this.eventCount = eventCount;
+            this.hiddenChordCount = hiddenChordCount;
         }
     }
 
     private static final Charset MIDI_TEXT_CHARSET = resolveMidiCharset();
+
+    private static final Pattern ENGLISH_CHORD = Pattern.compile(
+            "^[A-G]([#b\u266f\u266d])?(maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8)?(2|4|5|6|7|9|11|13)?"
+                    + "((maj|min|dim|aug|sus|add|m|\\+|-|#5|b5|#9|b9|#11|b13)(2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-]+\\))*"
+                    + "(/[A-G][#b\u266f\u266d]?)?$");
+
+    private static final Pattern ITALIAN_CHORD = Pattern.compile(
+            "^(?i)(do|re|mi|fa|sol|la|si)([#b\u266f\u266d])?(maj|min|dim|aug|sus|add|m|\\+|-|\u00b0)?"
+                    + "(2|4|5|6|7|9|11|13)?((sus|add|dim|aug|#5|b5|#9|b9)(2|4|5|6|7|9|11|13)?)?"
+                    + "(/(do|re|mi|fa|sol|la|si)[#b\u266f\u266d]?)?$");
 
     private static Charset resolveMidiCharset() {
         try {
@@ -807,44 +880,321 @@ public final class MidiFixer {
     public static PreviewData buildPreview(byte[] data, Options options) {
         Result res = fixBytes(data, options);
         if (!res.validMidi) {
-            return new PreviewData(res, "", "", "", "", 0, 0, 0);
+            List<PreviewEvent> empty = Collections.emptyList();
+            return new PreviewData(res, null, empty, empty, "", "", "", "", 0, 0, 0, 0);
         }
-        List<TimedTextEvent> beforeEvents = extractTimedTextEvents(data, options);
-        String beforeText = renderTimedEvents(beforeEvents, false);
-        String beforeMarkers = renderTimedEvents(beforeEvents, true);
+        List<PreviewEvent> beforeEvents = extractTimedTextEvents(data, options);
+        byte[] baseAfter = res.modified() ? res.outputBytes : data;
+        List<PreviewEvent> afterEvents = res.modified()
+                ? extractTimedTextEvents(res.outputBytes, options)
+                : beforeEvents;
 
-        String afterText;
-        String afterMarkers;
-        if (res.modified()) {
-            List<TimedTextEvent> afterEvents = extractTimedTextEvents(res.outputBytes, options);
-            afterText = renderTimedEvents(afterEvents, false);
-            afterMarkers = renderTimedEvents(afterEvents, true);
-        } else {
-            afterText = beforeText;
-            afterMarkers = beforeMarkers;
+        String beforeText = renderPreviewEvents(beforeEvents, false, false);
+        String beforeMarkers = renderPreviewEvents(beforeEvents, true, false);
+        String afterText = renderPreviewEvents(afterEvents, false, false);
+        String afterMarkers = renderPreviewEvents(afterEvents, true, false);
+
+        int chords = 0;
+        for (PreviewEvent ev : afterEvents) {
+            if (ev.chord) {
+                chords++;
+            }
         }
 
-        return new PreviewData(res, beforeText, afterText, beforeMarkers, afterMarkers,
-                countLines(beforeText), countLines(afterText), beforeEvents.size());
+        return new PreviewData(res, baseAfter, beforeEvents, afterEvents,
+                beforeText, afterText, beforeMarkers, afterMarkers,
+                countLines(beforeText), countLines(afterText), beforeEvents.size(), chords);
     }
 
-    private static final class TimedTextEvent {
-        final long tick;
-        final int trackIndex;
-        final int seq;
-        final byte[] payload;
-
-        TimedTextEvent(long tick, int trackIndex, int seq, byte[] payload) {
-            this.tick = tick;
-            this.trackIndex = trackIndex;
-            this.seq = seq;
-            this.payload = payload;
+    public static byte[] encodeEditedText(String text) {
+        if (text == null || text.isEmpty()) {
+            return new byte[0];
         }
+        String normalized = text.replace("\r\n", "\r").replace('\n', '\r');
+        return normalized.getBytes(MIDI_TEXT_CHARSET);
     }
 
-    private static List<TimedTextEvent> extractTimedTextEvents(byte[] data, Options options) {
+    public static byte[] applyEditedEvents(byte[] data, Map<Long, byte[]> payloadOverrides) {
+        if (data == null || data.length < 14 || payloadOverrides == null || payloadOverrides.isEmpty()) {
+            return data;
+        }
+        if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
+            return applyEditedRiffMidi(data, payloadOverrides);
+        }
+        if (matchesAscii(data, 0, "MThd")) {
+            return applyEditedSmf(data, payloadOverrides);
+        }
+        return data;
+    }
+
+    private static byte[] applyEditedRiffMidi(byte[] data, Map<Long, byte[]> payloadOverrides) {
+        long riffSize = readUInt32LE(data, 4);
+        int riffEnd = (int) Math.min(data.length, 8L + riffSize);
+        ByteArrayOutputStream riffBody = new ByteArrayOutputStream(data.length);
+        riffBody.write(data, 8, 4); // "RMID"
+
+        int pos = 12;
+        while (pos + 8 <= riffEnd) {
+            boolean isData = matchesAscii(data, pos, "data");
+            long chunkLenLong = readUInt32LE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > riffEnd) {
+                riffBody.write(data, pos, riffEnd - pos);
+                pos = riffEnd;
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            int pad = (chunkLen & 1) == 1 && (payloadStart + chunkLen < riffEnd) ? 1 : 0;
+
+            if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
+                byte[] inner = Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
+                byte[] edited = applyEditedSmf(inner, payloadOverrides);
+                riffBody.write(data, pos, 4); // "data"
+                writeUInt32LE(riffBody, edited.length);
+                riffBody.write(edited, 0, edited.length);
+                if ((edited.length & 1) == 1) {
+                    riffBody.write(0);
+                }
+            } else {
+                riffBody.write(data, pos, 8 + chunkLen + pad);
+            }
+            pos = payloadStart + chunkLen + pad;
+        }
+        if (pos < riffEnd) {
+            riffBody.write(data, pos, riffEnd - pos);
+        }
+
+        byte[] bodyBytes = riffBody.toByteArray();
+        ByteArrayOutputStream full = new ByteArrayOutputStream(8 + bodyBytes.length + (data.length - riffEnd));
+        full.write(data, 0, 4); // "RIFF"
+        writeUInt32LE(full, bodyBytes.length);
+        full.write(bodyBytes, 0, bodyBytes.length);
+        if (riffEnd < data.length) {
+            full.write(data, riffEnd, data.length - riffEnd);
+        }
+        return full.toByteArray();
+    }
+
+    private static byte[] applyEditedSmf(byte[] data, Map<Long, byte[]> payloadOverrides) {
+        long headerLen = readUInt32BE(data, 4);
+        if (headerLen < 6 || 8L + headerLen > data.length) {
+            return data;
+        }
+        int pos = (int) (8L + headerLen);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+        out.write(data, 0, pos);
+        int trackIndex = 0;
+
+        while (pos + 8 <= data.length) {
+            boolean isMTrk = matchesAscii(data, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > data.length) {
+                out.write(data, pos, data.length - pos);
+                pos = data.length;
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            if (isMTrk) {
+                byte[] rewritten = applyEditedTrack(data, payloadStart, payloadStart + chunkLen,
+                        trackIndex, payloadOverrides);
+                out.write(data, pos, 4); // "MTrk"
+                writeUInt32BE(out, rewritten.length);
+                out.write(rewritten, 0, rewritten.length);
+                trackIndex++;
+            } else {
+                out.write(data, pos, 8 + chunkLen);
+            }
+            pos = payloadStart + chunkLen;
+        }
+        if (pos < data.length) {
+            out.write(data, pos, data.length - pos);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] applyEditedTrack(byte[] data, int start, int end,
+                                           int trackIndex, Map<Long, byte[]> payloadOverrides) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start);
+        int pos = start;
+        int runningStatus = 0;
+        int eventIndex = 0;
+        boolean modified = false;
+
+        while (pos < end) {
+            int eventStart = pos;
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                out.write(data, eventStart, end - eventStart);
+                return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                out.write(data, eventStart, end - eventStart);
+                return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+            }
+
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                long key = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
+                byte[] replacement = payloadOverrides.get(Long.valueOf(key));
+                if (replacement != null && (metaType == META_LYRIC || metaType == META_TEXT)) {
+                    writeVlq(out, delta.value);
+                    out.write(0xFF);
+                    out.write(metaType);
+                    writeVlq(out, replacement.length);
+                    out.write(replacement, 0, replacement.length);
+                    modified = true;
+                } else {
+                    out.write(data, eventStart, nextPos - eventStart);
+                }
+                pos = nextPos;
+                eventIndex++;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+                eventIndex++;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+                eventIndex++;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+                eventIndex++;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+                eventIndex++;
+            }
+        }
+        return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+    }
+
+    public static boolean isChordEvent(String trackName, int metaType, byte[] payload) {
+        if (trackName != null) {
+            String tn = trackName.toLowerCase(Locale.ROOT);
+            if (tn.contains("chord") || tn.contains("accord")) {
+                return true;
+            }
+        }
+        if (payload == null || payload.length == 0) {
+            return false;
+        }
+        String raw = new String(payload, MIDI_TEXT_CHARSET)
+                .replace("\r", "")
+                .replace("\n", "")
+                .replace("\0", "")
+                .trim();
+        if (raw.isEmpty()) {
+            return false;
+        }
+        if (raw.startsWith("[") && raw.endsWith("]") && raw.length() >= 3) {
+            String inner = raw.substring(1, raw.length() - 1).trim();
+            if (isChordSequence(inner, true)) {
+                return true;
+            }
+        }
+        if (metaType == META_TEXT) {
+            if (raw.length() >= 2 && (raw.charAt(0) == '^' || raw.charAt(0) == '~' || raw.charAt(0) == '\u00a7')) {
+                if (isChordSequence(raw.substring(1).trim(), true)) {
+                    return true;
+                }
+            }
+            if (isChordSequence(raw, false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isChordSequence(String text, boolean allowAmbiguousSingle) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        String[] tokens = text.split("[\\s|,]+");
+        int count = 0;
+        String singleToken = null;
+        for (String tok : tokens) {
+            if (tok.isEmpty() || tok.equals("-") || tok.equals("/")) {
+                continue;
+            }
+            if (!isSingleChordToken(tok)) {
+                return false;
+            }
+            count++;
+            singleToken = tok;
+        }
+        if (count == 0) {
+            return false;
+        }
+        if (count == 1 && !allowAmbiguousSingle && isAmbiguousWord(singleToken)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isSingleChordToken(String tok) {
+        if (tok.equalsIgnoreCase("N.C.") || tok.equalsIgnoreCase("NC")) {
+            return true;
+        }
+        return ENGLISH_CHORD.matcher(tok).matches() || ITALIAN_CHORD.matcher(tok).matches();
+    }
+
+    private static boolean isAmbiguousWord(String tok) {
+        String low = tok.toLowerCase(Locale.ROOT);
+        return low.equals("a") || low.equals("e") || low.equals("do") || low.equals("re")
+                || low.equals("mi") || low.equals("fa") || low.equals("sol")
+                || low.equals("la") || low.equals("si");
+    }
+
+    private static List<PreviewEvent> extractTimedTextEvents(byte[] data, Options options) {
         byte[] smf = unwrapSmfForPreview(data);
-        List<TimedTextEvent> out = new ArrayList<TimedTextEvent>();
+        List<PreviewEvent> out = new ArrayList<PreviewEvent>();
         if (smf == null || smf.length < 14 || !matchesAscii(smf, 0, "MThd")) {
             return out;
         }
@@ -875,9 +1225,9 @@ public final class MidiFixer {
         }
 
         if (smfFormat != 2) {
-            Collections.sort(out, new Comparator<TimedTextEvent>() {
+            Collections.sort(out, new Comparator<PreviewEvent>() {
                 @Override
-                public int compare(TimedTextEvent a, TimedTextEvent b) {
+                public int compare(PreviewEvent a, PreviewEvent b) {
                     if (a.tick != b.tick) {
                         return a.tick < b.tick ? -1 : 1;
                     }
@@ -922,10 +1272,12 @@ public final class MidiFixer {
 
     private static int collectTrackTextEvents(byte[] data, int start, int end,
                                               int trackIndex, int seq, Options options,
-                                              List<TimedTextEvent> out) {
+                                              List<PreviewEvent> out) {
         int pos = start;
         int runningStatus = 0;
         long tick = 0;
+        int eventIndex = 0;
+        String trackName = null;
 
         while (pos < end) {
             VlqResult delta = readVlq(data, pos, end);
@@ -950,13 +1302,18 @@ public final class MidiFixer {
                 }
                 int payloadStart = lenRes.nextPos;
                 int nextPos = payloadStart + (int) lenRes.value;
+                if (metaType == 0x03 && trackName == null) {
+                    trackName = new String(data, payloadStart, nextPos - payloadStart, MIDI_TEXT_CHARSET).trim();
+                }
                 boolean isTarget = (metaType == META_LYRIC && options.fixLyric)
                         || (metaType == META_TEXT && options.fixText);
                 if (isTarget) {
-                    out.add(new TimedTextEvent(tick, trackIndex, seq++,
-                            Arrays.copyOfRange(data, payloadStart, nextPos)));
+                    byte[] payload = Arrays.copyOfRange(data, payloadStart, nextPos);
+                    boolean chord = isChordEvent(trackName, metaType, payload);
+                    out.add(new PreviewEvent(tick, trackIndex, eventIndex, seq++, metaType, chord, payload));
                 }
                 pos = nextPos;
+                eventIndex++;
             } else if (b == 0xF0 || b == 0xF7) {
                 runningStatus = 0;
                 VlqResult lenRes = readVlq(data, pos + 1, end);
@@ -964,6 +1321,7 @@ public final class MidiFixer {
                     break;
                 }
                 pos = lenRes.nextPos + (int) lenRes.value;
+                eventIndex++;
             } else if (b >= 0x80 && b <= 0xEF) {
                 runningStatus = b;
                 int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
@@ -971,6 +1329,7 @@ public final class MidiFixer {
                     break;
                 }
                 pos += 1 + dataBytes;
+                eventIndex++;
             } else if (b < 0x80) {
                 if (runningStatus < 0x80 || runningStatus > 0xEF) {
                     break;
@@ -980,6 +1339,7 @@ public final class MidiFixer {
                     break;
                 }
                 pos += dataBytes;
+                eventIndex++;
             } else {
                 if (b < 0xF8) {
                     runningStatus = 0;
@@ -989,45 +1349,48 @@ public final class MidiFixer {
                     break;
                 }
                 pos += 1 + dataBytes;
+                eventIndex++;
             }
         }
         return seq;
     }
 
-    /**
-     * Renders text events the way karaoke/MIDI players affected by the CRLF bug display them:
-     * both 0x0D (CR) and 0x0A (LF) advance to a new line, so a paired 0D 0A visibly creates
-     * an extra blank line.
-     */
-    private static String renderTimedEvents(List<TimedTextEvent> events, boolean showMarkers) {
+    public static String renderEventPayload(byte[] payload, boolean showMarkers) {
         StringBuilder sb = new StringBuilder();
         ByteArrayOutputStream chunk = new ByteArrayOutputStream();
-        for (TimedTextEvent ev : events) {
-            byte[] payload = ev.payload;
-            for (int i = 0; i < payload.length; i++) {
-                byte b = payload[i];
-                if (b == CR || b == LF) {
-                    if (chunk.size() > 0) {
-                        sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
-                        chunk.reset();
-                    }
-                    if (showMarkers) {
-                        sb.append(b == CR ? "[0D]" : "[0A]");
-                    }
-                    sb.append('\n');
-                } else if (b != 0x00) {
-                    chunk.write(b);
+        for (int i = 0; i < payload.length; i++) {
+            byte b = payload[i];
+            if (b == CR || b == LF) {
+                if (chunk.size() > 0) {
+                    sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
+                    chunk.reset();
                 }
+                if (showMarkers) {
+                    sb.append(b == CR ? "[0D]" : "[0A]");
+                }
+                sb.append('\n');
+            } else if (b != 0x00) {
+                chunk.write(b);
             }
-            if (chunk.size() > 0) {
-                sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
-                chunk.reset();
-            }
+        }
+        if (chunk.size() > 0) {
+            sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
         }
         return sb.toString();
     }
 
-    private static int countLines(String text) {
+    public static String renderPreviewEvents(List<PreviewEvent> events, boolean showMarkers, boolean showChords) {
+        StringBuilder sb = new StringBuilder();
+        for (PreviewEvent ev : events) {
+            if (!showChords && ev.chord) {
+                continue;
+            }
+            sb.append(renderEventPayload(ev.payload, showMarkers));
+        }
+        return sb.toString();
+    }
+
+    public static int countLines(String text) {
         if (text == null || text.isEmpty()) {
             return 0;
         }

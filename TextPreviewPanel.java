@@ -4,49 +4,131 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Insets;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
+import javax.swing.JTextPane;
+import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.Position;
+import javax.swing.text.SimpleAttributeSet;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 
 /**
- * Pannello di anteprima affiancata (Prima vs Dopo) integrato nel form principale
- * per visualizzare il testo MIDI/KAR prima e dopo la correzione degli a capo 0D/0A.
+ * Pannello di anteprima affiancata (Prima vs Dopo) integrato nel form principale.
+ * Il pannello "Dopo" e' modificabile e colora in rosso la prima lettera di ogni
+ * evento Lyric/Text per renderne visibili i confini durante l'editing.
  */
 public class TextPreviewPanel extends JPanel {
+
+    public interface SaveHandler {
+        void onSaveEditedMidi(Path file, byte[] editedMidiBytes);
+    }
 
     private static final String PLACEHOLDER = "Seleziona un file nella tabella dei risultati (o scegli un singolo file) per vedere l'anteprima del testo.";
 
     private final JLabel infoLabel = new JLabel(PLACEHOLDER);
+    private final JCheckBox chkShowChords = new JCheckBox("Mostra accordi", false);
     private final JCheckBox chkMarkers = new JCheckBox("Mostra [0D]/[0A]", false);
     private final JCheckBox chkWrap = new JCheckBox("A capo automatico", false);
+    private final JButton btnSaveEdits = new JButton("Salva modifiche");
+
     private final JTextArea beforeArea = new JTextArea();
-    private final JTextArea afterArea = new JTextArea();
+    private final JTextPane afterPane;
     private final TitledBorder beforeBorder = BorderFactory.createTitledBorder("Prima (originale)");
-    private final TitledBorder afterBorder = BorderFactory.createTitledBorder("Dopo (corretto)");
+    private final TitledBorder afterBorder = BorderFactory.createTitledBorder("Dopo (corretto - modificabile)");
     private final JScrollPane leftScroll;
     private final JScrollPane rightScroll;
 
+    private final SimpleAttributeSet normalAttr = new SimpleAttributeSet();
+    private final SimpleAttributeSet firstLetterAttr = new SimpleAttributeSet();
+
+    private Path currentFile;
     private MidiFixer.PreviewData currentPreview;
+    private SaveHandler saveHandler;
+    private final List<EventSpan> eventSpans = new ArrayList<EventSpan>();
+    private boolean updatingDocument = false;
+    private boolean highlightPending = false;
+    private boolean dirty = false;
+
+    private static final class EventSpan {
+        final MidiFixer.PreviewEvent event;
+        final Position endPos;
+
+        EventSpan(MidiFixer.PreviewEvent event, Position endPos) {
+            this.event = event;
+            this.endPos = endPos;
+        }
+    }
 
     public TextPreviewPanel() {
         super(new BorderLayout(6, 6));
         setBorder(BorderFactory.createTitledBorder("Anteprima testo"));
 
         Font mono = new Font(Font.MONOSPACED, Font.PLAIN, 13);
-        configureTextArea(beforeArea, mono,
-                "Testo visualizzato prima della correzione (ogni 0D e ogni 0A va a capo)");
-        configureTextArea(afterArea, mono,
-                "Testo visualizzato dopo la correzione");
+        StyleConstants.setFontFamily(normalAttr, Font.MONOSPACED);
+        StyleConstants.setFontSize(normalAttr, 13);
+        StyleConstants.setForeground(normalAttr, new Color(25, 25, 25));
+        StyleConstants.setBold(normalAttr, false);
+
+        StyleConstants.setFontFamily(firstLetterAttr, Font.MONOSPACED);
+        StyleConstants.setFontSize(firstLetterAttr, 13);
+        StyleConstants.setForeground(firstLetterAttr, new Color(205, 0, 0));
+        StyleConstants.setBold(firstLetterAttr, true);
+
+        beforeArea.setEditable(false);
+        beforeArea.setFont(mono);
+        beforeArea.setMargin(new Insets(5, 7, 5, 7));
+        beforeArea.setBackground(Color.WHITE);
+        beforeArea.setForeground(new Color(25, 25, 25));
+        beforeArea.setToolTipText("Testo visualizzato prima della correzione (ogni 0D e ogni 0A va a capo)");
+
+        afterPane = new JTextPane() {
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                return chkWrap.isSelected() || super.getScrollableTracksViewportWidth();
+            }
+        };
+        afterPane.setFont(mono);
+        afterPane.setMargin(new Insets(5, 7, 5, 7));
+        afterPane.setBackground(Color.WHITE);
+        afterPane.setForeground(new Color(25, 25, 25));
+        afterPane.setToolTipText("Testo corretto modificabile (la prima lettera di ogni evento Lyric/Text e' in rosso)");
+
+        afterPane.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                onAfterEdited();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                onAfterEdited();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                // Ignore attribute-only updates
+            }
+        });
 
         leftScroll = new JScrollPane(beforeArea);
         leftScroll.setBorder(beforeBorder);
 
-        rightScroll = new JScrollPane(afterArea);
+        rightScroll = new JScrollPane(afterPane);
         rightScroll.setBorder(afterBorder);
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftScroll, rightScroll);
@@ -58,86 +140,99 @@ public class TextPreviewPanel extends JPanel {
         topBar.add(infoLabel, BorderLayout.CENTER);
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        chkMarkers.setToolTipText("Mostra [0D] e [0A] prima di ogni ritorno a capo per ispezionare i caratteri");
+        chkShowChords.setToolTipText("Mostra o nasconde gli eventi accordi (nascosti di default)");
+        chkMarkers.setToolTipText("Mostra [0D] e [0A] prima di ogni ritorno a capo (sola lettura)");
         chkWrap.setToolTipText("Attiva o disattiva l'andata a capo automatica per le righe lunghe");
+        btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
+        btnSaveEdits.setEnabled(false);
+
+        chkShowChords.addActionListener(e -> refreshText());
         chkMarkers.addActionListener(e -> refreshText());
         chkWrap.addActionListener(e -> {
             boolean wrap = chkWrap.isSelected();
             beforeArea.setLineWrap(wrap);
             beforeArea.setWrapStyleWord(wrap);
-            afterArea.setLineWrap(wrap);
-            afterArea.setWrapStyleWord(wrap);
+            afterPane.revalidate();
+            rightScroll.revalidate();
         });
+        btnSaveEdits.addActionListener(e -> triggerSave());
+
+        controls.add(chkShowChords);
         controls.add(chkMarkers);
         controls.add(chkWrap);
+        controls.add(btnSaveEdits);
         topBar.add(controls, BorderLayout.EAST);
 
         add(topBar, BorderLayout.NORTH);
         add(split, BorderLayout.CENTER);
     }
 
-    private void configureTextArea(JTextArea area, Font font, String tooltip) {
-        area.setEditable(false);
-        area.setFont(font);
-        area.setMargin(new Insets(5, 7, 5, 7));
-        area.setBackground(Color.WHITE);
-        area.setForeground(new Color(25, 25, 25));
-        area.setToolTipText(tooltip);
+    public void setSaveHandler(SaveHandler handler) {
+        this.saveHandler = handler;
+    }
+
+    public boolean hasUnsavedEdits() {
+        return dirty;
     }
 
     public void clearPreview() {
+        currentFile = null;
         currentPreview = null;
+        eventSpans.clear();
+        dirty = false;
+        btnSaveEdits.setEnabled(false);
+        chkMarkers.setEnabled(true);
+        chkShowChords.setEnabled(true);
         infoLabel.setText(PLACEHOLDER);
         infoLabel.setToolTipText(null);
         infoLabel.setForeground(new Color(80, 80, 80));
         beforeBorder.setTitle("Prima (originale)");
-        afterBorder.setTitle("Dopo (corretto)");
+        afterBorder.setTitle("Dopo (corretto - modificabile)");
         leftScroll.repaint();
         rightScroll.repaint();
-        beforeArea.setText("");
-        afterArea.setText("");
+        updatingDocument = true;
+        try {
+            beforeArea.setText("");
+            afterPane.setText("");
+            afterPane.setEditable(false);
+        } finally {
+            updatingDocument = false;
+        }
     }
 
     public void showError(Path file, String message) {
+        currentFile = file;
         currentPreview = null;
+        eventSpans.clear();
+        dirty = false;
+        btnSaveEdits.setEnabled(false);
+        chkMarkers.setEnabled(true);
+        chkShowChords.setEnabled(true);
         String name = (file != null && file.getFileName() != null) ? file.getFileName().toString() : "";
         infoLabel.setText((name.isEmpty() ? "" : name + " — ") + message);
         infoLabel.setToolTipText(file != null ? file.toAbsolutePath().toString() : null);
         infoLabel.setForeground(new Color(190, 0, 0));
         beforeBorder.setTitle("Prima (originale)");
-        afterBorder.setTitle("Dopo (corretto)");
+        afterBorder.setTitle("Dopo (corretto - modificabile)");
         leftScroll.repaint();
         rightScroll.repaint();
-        beforeArea.setText("");
-        afterArea.setText("");
+        updatingDocument = true;
+        try {
+            beforeArea.setText("");
+            afterPane.setText("");
+            afterPane.setEditable(false);
+        } finally {
+            updatingDocument = false;
+        }
     }
 
-    public void showPreview(Path file, MidiFixer.PreviewData data, MidiFixer.Options options) {
+    public void showPreview(Path file, MidiFixer.PreviewData data) {
+        this.currentFile = file;
         this.currentPreview = data;
-        String fileName = (file != null && file.getFileName() != null) ? file.getFileName().toString() : "";
-        String targetLabel = (options.targetByte == MidiFixer.CR) ? "0D (CR)" : "0A (LF)";
-
-        String summary;
-        if (data.eventCount == 0) {
-            summary = fileName + " — Nessun meta-evento testo/lyric con i filtri attuali";
-            infoLabel.setForeground(new Color(80, 80, 80));
-        } else if (data.fixResult.totalFixes() > 0) {
-            summary = fileName + " — Correzioni: " + data.fixResult.totalFixes()
-                    + " (" + CommandLine.formatDetails(data.fixResult) + ")"
-                    + " | Righe: " + data.beforeLines + " -> " + data.afterLines
-                    + " | Target: " + targetLabel;
-            infoLabel.setForeground(new Color(0, 115, 0));
-        } else {
-            summary = fileName + " — Nessuna correzione necessaria | Righe: " + data.beforeLines;
-            infoLabel.setForeground(new Color(80, 80, 80));
-        }
-        infoLabel.setText(summary);
-        infoLabel.setToolTipText(file != null ? file.toAbsolutePath().toString() : null);
-
-        beforeBorder.setTitle("Prima (originale - " + data.beforeLines + " righe)");
-        afterBorder.setTitle("Dopo (corretto - " + data.afterLines + " righe)");
-        leftScroll.repaint();
-        rightScroll.repaint();
+        this.dirty = false;
+        btnSaveEdits.setEnabled(false);
+        chkMarkers.setEnabled(true);
+        chkShowChords.setEnabled(true);
         refreshText();
     }
 
@@ -146,15 +241,190 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         boolean markers = chkMarkers.isSelected();
+        boolean showChords = chkShowChords.isSelected();
+
+        String beforeStr = MidiFixer.renderPreviewEvents(currentPreview.beforeEvents, markers, showChords);
+        String afterPlain = MidiFixer.renderPreviewEvents(currentPreview.afterEvents, false, showChords);
+        int bLines = MidiFixer.countLines(MidiFixer.renderPreviewEvents(currentPreview.beforeEvents, false, showChords));
+        int aLines = MidiFixer.countLines(afterPlain);
+
+        String fileName = (currentFile != null && currentFile.getFileName() != null)
+                ? currentFile.getFileName().toString() : "";
+        String chordNote = (!showChords && currentPreview.hiddenChordCount > 0)
+                ? " | Accordi nascosti: " + currentPreview.hiddenChordCount : "";
+
+        String summary;
         if (currentPreview.eventCount == 0) {
-            String empty = "(Nessun testo Lyric/Text presente)";
-            beforeArea.setText(empty);
-            afterArea.setText(empty);
+            summary = fileName + " — Nessun meta-evento testo/lyric con i filtri attuali";
+            infoLabel.setForeground(new Color(80, 80, 80));
+        } else if (currentPreview.fixResult.totalFixes() > 0) {
+            summary = fileName + " — Correzioni: " + currentPreview.fixResult.totalFixes()
+                    + " (" + CommandLine.formatDetails(currentPreview.fixResult) + ")"
+                    + " | Righe: " + bLines + " -> " + aLines + chordNote;
+            infoLabel.setForeground(new Color(0, 115, 0));
         } else {
-            beforeArea.setText(markers ? currentPreview.beforeMarkers : currentPreview.beforeText);
-            afterArea.setText(markers ? currentPreview.afterMarkers : currentPreview.afterText);
+            summary = fileName + " — Nessuna correzione necessaria | Righe: " + bLines + chordNote;
+            infoLabel.setForeground(new Color(80, 80, 80));
         }
-        beforeArea.setCaretPosition(0);
-        afterArea.setCaretPosition(0);
+        infoLabel.setText(summary);
+        infoLabel.setToolTipText(currentFile != null ? currentFile.toAbsolutePath().toString() : null);
+
+        beforeBorder.setTitle("Prima (originale - " + bLines + " righe)");
+        afterBorder.setTitle(markers
+                ? "Dopo (corretto - sola lettura con marcatori - " + aLines + " righe)"
+                : "Dopo (corretto - modificabile - " + aLines + " righe)");
+        leftScroll.repaint();
+        rightScroll.repaint();
+
+        updatingDocument = true;
+        try {
+            eventSpans.clear();
+            StyledDocument doc = afterPane.getStyledDocument();
+            doc.remove(0, doc.getLength());
+
+            if (currentPreview.eventCount == 0) {
+                String empty = "(Nessun testo Lyric/Text presente)";
+                beforeArea.setText(empty);
+                doc.insertString(0, empty, normalAttr);
+                afterPane.setEditable(false);
+            } else {
+                beforeArea.setText(beforeStr);
+                List<MidiFixer.PreviewEvent> visibleEvents = new ArrayList<MidiFixer.PreviewEvent>();
+                int[] endOffsets = new int[currentPreview.afterEvents.size()];
+                int visCount = 0;
+                for (MidiFixer.PreviewEvent ev : currentPreview.afterEvents) {
+                    if (!showChords && ev.chord) {
+                        continue;
+                    }
+                    String seg = MidiFixer.renderEventPayload(ev.payload, markers);
+                    if (!seg.isEmpty()) {
+                        doc.insertString(doc.getLength(), seg, normalAttr);
+                    }
+                    visibleEvents.add(ev);
+                    endOffsets[visCount++] = doc.getLength();
+                }
+                // Create Positions AFTER all insertions so earlier boundaries do not shift forward
+                for (int i = 0; i < visCount; i++) {
+                    Position endPos = doc.createPosition(endOffsets[i]);
+                    eventSpans.add(new EventSpan(visibleEvents.get(i), endPos));
+                }
+                applyFirstLetterHighlights();
+                afterPane.setEditable(!markers && !eventSpans.isEmpty());
+            }
+            beforeArea.setCaretPosition(0);
+            afterPane.setCaretPosition(0);
+        } catch (BadLocationException ignored) {
+        } finally {
+            updatingDocument = false;
+            dirty = false;
+            btnSaveEdits.setEnabled(false);
+        }
+    }
+
+    private void onAfterEdited() {
+        if (updatingDocument || currentPreview == null) {
+            return;
+        }
+        dirty = true;
+        btnSaveEdits.setEnabled(saveHandler != null && !eventSpans.isEmpty());
+        chkMarkers.setEnabled(false);
+        chkShowChords.setEnabled(false);
+
+        if (!highlightPending) {
+            highlightPending = true;
+            SwingUtilities.invokeLater(() -> {
+                highlightPending = false;
+                if (currentPreview == null) {
+                    return;
+                }
+                updatingDocument = true;
+                try {
+                    applyFirstLetterHighlights();
+                    int lines = MidiFixer.countLines(afterPane.getText());
+                    afterBorder.setTitle("Dopo (modificato * - " + lines + " righe)");
+                    rightScroll.repaint();
+                } finally {
+                    updatingDocument = false;
+                }
+            });
+        }
+    }
+
+    private void applyFirstLetterHighlights() {
+        StyledDocument doc = afterPane.getStyledDocument();
+        int docLen = doc.getLength();
+        if (docLen == 0 || eventSpans.isEmpty()) {
+            return;
+        }
+        doc.setCharacterAttributes(0, docLen, normalAttr, true);
+
+        String fullText;
+        try {
+            fullText = doc.getText(0, docLen);
+        } catch (BadLocationException e) {
+            return;
+        }
+
+        int count = eventSpans.size();
+        for (int i = 0; i < count; i++) {
+            int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
+            int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
+            if (s < 0) s = 0;
+            if (e > docLen) e = docLen;
+            if (s >= e) {
+                continue;
+            }
+            int mark = findFirstVisibleCharIndex(fullText, s, e);
+            if (mark >= 0) {
+                doc.setCharacterAttributes(mark, 1, firstLetterAttr, true);
+            }
+        }
+    }
+
+    private static int findFirstVisibleCharIndex(String text, int start, int end) {
+        int firstNonNewline = -1;
+        for (int idx = start; idx < end; idx++) {
+            char ch = text.charAt(idx);
+            if (ch == '\n' || ch == '\r') {
+                continue;
+            }
+            if (firstNonNewline < 0) {
+                firstNonNewline = idx;
+            }
+            if (!Character.isWhitespace(ch)) {
+                return idx;
+            }
+        }
+        return firstNonNewline;
+    }
+
+    private void triggerSave() {
+        if (currentFile == null || currentPreview == null || currentPreview.baseAfterBytes == null
+                || saveHandler == null || eventSpans.isEmpty()) {
+            return;
+        }
+        StyledDocument doc = afterPane.getStyledDocument();
+        int docLen = doc.getLength();
+        String fullText;
+        try {
+            fullText = doc.getText(0, docLen);
+        } catch (BadLocationException e) {
+            return;
+        }
+
+        Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
+        int count = eventSpans.size();
+        for (int i = 0; i < count; i++) {
+            int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
+            int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
+            if (s < 0) s = 0;
+            if (e > docLen) e = docLen;
+            String seg = (s < e) ? fullText.substring(s, e) : "";
+            byte[] encoded = MidiFixer.encodeEditedText(seg);
+            overrides.put(Long.valueOf(eventSpans.get(i).event.key()), encoded);
+        }
+
+        byte[] editedBytes = MidiFixer.applyEditedEvents(currentPreview.baseAfterBytes, overrides);
+        saveHandler.onSaveEditedMidi(currentFile, editedBytes);
     }
 }

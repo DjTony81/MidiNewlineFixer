@@ -4,9 +4,9 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 
 ## Cosa fa
 
-- Riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D` (CR, default) oppure `0A` (LF), ed elimina di default eventuali a capo `0D`/`0A` iniziali.
+- Trasforma automaticamente ogni `0A` (LF) in `0D` (CR), riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D` ed elimina di default eventuali a capo `0D`/`0A` iniziali.
 - Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
-- Lascia intatti i singoli `0D` o `0A`, il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
+- Lascia intatti il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
 - Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
 
 ## Uso
@@ -15,14 +15,13 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 ```bash
 java -jar MidiNewlineFixer.jar
 ```
-Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), pannello **Anteprima testo** integrato nel form principale (confronto affiancato Prima/Dopo con marcatori `[0D]`/`[0A]` opzionali), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
+Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), pannello **Anteprima testo** integrato nel form principale (confronto Prima/Dopo, pannello **Dopo** modificabile con prima lettera di ogni evento Lyric/Text colorata in rosso e salvataggio diretto nel MIDI, accordi nascosti di default, marcatori `[0D]`/`[0A]` opzionali), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
 
 ### Riga di comando (CLI)
 ```bash
 java -jar MidiNewlineFixer.jar [opzioni] <file|cartella>...
 ```
 Opzioni principali:
-- `-target <cr|lf>`: carattere risultante (default: `cr` = `0D`)
 - `-ext <lista>`: estensioni nelle cartelle (default: `mid,midi,kar,rmi`; `*` = tutte)
 - `-no-recursive`: non scendere nelle sottocartelle
 - `-no-lyric` / `-no-text`: disattiva `FF 05` o `FF 01`

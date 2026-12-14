@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import javax.swing.BorderFactory;
-import javax.swing.ButtonGroup;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JFileChooser;
@@ -28,7 +27,6 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
-import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
@@ -52,9 +50,6 @@ public class MidiNewlineFixer extends JFrame {
     private final JTextField sourceField = new JTextField();
     private final JTextField outputDirField = new JTextField();
     private final JTextField extField = new JTextField(CommandLine.DEFAULT_EXTENSIONS);
-
-    private final JRadioButton radioCR = new JRadioButton("0D (CR - consigliato)", true);
-    private final JRadioButton radioLF = new JRadioButton("0A (LF)", false);
 
     private final JCheckBox chkLyric = new JCheckBox("Lyric (FF 05)", true);
     private final JCheckBox chkText = new JCheckBox("Text (FF 01)", true);
@@ -214,23 +209,12 @@ public class MidiNewlineFixer extends JFrame {
         c.insets = new Insets(3, 6, 3, 6);
         c.anchor = GridBagConstraints.WEST;
 
-        ButtonGroup group = new ButtonGroup();
-        group.add(radioCR);
-        group.add(radioLF);
-
-        radioCR.setToolTipText("Sostituisce gli a capo multipli (0D 0A, 0A 0D, 0D 0D, 0A 0A) con un singolo byte 0D (CR)");
-        radioLF.setToolTipText("Sostituisce gli a capo multipli (0D 0A, 0A 0D, 0D 0D, 0A 0A) con un singolo byte 0A (LF)");
         chkLyric.setToolTipText("Correggi i meta-eventi Lyric (FF 05)");
         chkText.setToolTipText("Correggi i meta-eventi Text (FF 01)");
         chkCrossEvent.setToolTipText("Unisci anche gli a capo 0D/0A divisi tra la fine di un evento e l'inizio del successivo");
         chkRecursive.setToolTipText("Scansiona anche tutte le sottocartelle");
         chkBackup.setToolTipText("Crea una copia .bak del file originale prima di sovrascriverlo sul posto");
         extField.setToolTipText("Estensioni da includere nelle cartelle, separate da virgola (* = tutti i file)");
-
-        JPanel targetRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        targetRow.add(new JLabel("Riduci a capo doppi a:"));
-        targetRow.add(radioCR);
-        targetRow.add(radioLF);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
@@ -246,10 +230,8 @@ public class MidiNewlineFixer extends JFrame {
         fileRow.add(extField);
 
         c.gridx = 0; c.gridy = 0; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
-        p.add(targetRow, c);
-        c.gridy = 1;
         p.add(metaRow, c);
-        c.gridy = 2;
+        c.gridy = 1;
         p.add(fileRow, c);
 
         return p;
@@ -317,11 +299,10 @@ public class MidiNewlineFixer extends JFrame {
                 updatePreview(previewedFile);
             }
         };
-        radioCR.addActionListener(refreshPreviewListener);
-        radioLF.addActionListener(refreshPreviewListener);
         chkLyric.addActionListener(refreshPreviewListener);
         chkText.addActionListener(refreshPreviewListener);
         chkCrossEvent.addActionListener(refreshPreviewListener);
+        previewPanel.setSaveHandler(this::saveEditedPreview);
     }
 
     private void chooseFile() {
@@ -567,7 +548,7 @@ public class MidiNewlineFixer extends JFrame {
 
     private MidiFixer.Options buildCurrentOptions(boolean dryRun) {
         MidiFixer.Options options = new MidiFixer.Options();
-        options.targetByte = radioCR.isSelected() ? MidiFixer.CR : MidiFixer.LF;
+        options.targetByte = MidiFixer.CR;
         options.fixLyric = chkLyric.isSelected();
         options.fixText = chkText.isSelected();
         options.fixCrossEvent = chkCrossEvent.isSelected();
@@ -576,6 +557,24 @@ public class MidiNewlineFixer extends JFrame {
         options.dryRun = dryRun;
         options.createBackup = chkBackup.isSelected();
         return options;
+    }
+
+    private void saveEditedPreview(Path file, byte[] editedMidiBytes) {
+        if (busy || file == null || editedMidiBytes == null) {
+            return;
+        }
+        String outText = outputDirField.getText().trim();
+        Path outPath = outText.isEmpty() ? null : Paths.get(outText).resolve(file.getFileName());
+        try {
+            MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, chkBackup.isSelected());
+            Path savedTarget = (outPath != null) ? outPath : file;
+            statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
+            updatePreview(savedTarget);
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Errore durante il salvataggio: " + ex.getMessage(),
+                    APP_TITLE, JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     private void previewSelectedRow() {
@@ -602,7 +601,7 @@ public class MidiNewlineFixer extends JFrame {
                 previewPanel.showError(file, "File non valido: " + preview.fixResult.error);
                 return;
             }
-            previewPanel.showPreview(file, preview, options);
+            previewPanel.showPreview(file, preview);
         } catch (IOException ex) {
             previewPanel.showError(file, "Errore lettura file: " + ex.getMessage());
         }
@@ -620,8 +619,6 @@ public class MidiNewlineFixer extends JFrame {
         sourceField.setEnabled(!busy);
         outputDirField.setEnabled(!busy);
         extField.setEnabled(!busy);
-        radioCR.setEnabled(!busy);
-        radioLF.setEnabled(!busy);
         chkLyric.setEnabled(!busy);
         chkText.setEnabled(!busy);
         chkCrossEvent.setEnabled(!busy);
