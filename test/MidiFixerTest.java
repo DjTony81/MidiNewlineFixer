@@ -34,6 +34,7 @@ public class MidiFixerTest {
         testStripLeadingNewlines();
         testHideChordsByDefault();
         testApplyEditedEventsPreservesTimingAndChords();
+        testSplitAndMergeSyllableEventsPreserveTimingAndRunningStatus();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -576,6 +577,52 @@ public class MidiFixerTest {
             rejected = true;
         }
         assertTrue(rejected, "non-Windows-1252 character rejected instead of '?'");
+        passed++;
+    }
+
+    private static void testSplitAndMergeSyllableEventsPreserveTimingAndRunningStatus() throws Exception {
+        // Tick 0: Lyric "dipinto"
+        // Tick 20: Note On (0x90 60 100)
+        // Tick 60: Running-status Note On (64 90)
+        // Tick 100: Lyric " di "
+        // Tick 140: Lyric "blu"
+        // Tick 200: End of Track
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "dipinto".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(20, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(40, new byte[]{64, 90}),
+                metaEvent(40, 0x05, " di ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(40, 0x05, "blu".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(60)
+        ));
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals(3, prev.afterEvents.size(), "3 initial lyrics");
+
+        // Split event 0 ("dipinto") -> "di" at tick 0 + inserted "pinto" at midpoint tick 50 (between running-status notes!)
+        // Merge event 2 ("blu") into event 1 (" di ") -> " di blu" at tick 100, remove event 2
+        java.util.Map<Long, byte[]> overrides = new java.util.LinkedHashMap<Long, byte[]>();
+        overrides.put(Long.valueOf(prev.afterEvents.get(0).key()), MidiFixer.encodeEditedText("di"));
+        overrides.put(Long.valueOf(prev.afterEvents.get(1).key()), MidiFixer.encodeEditedText(" di blu"));
+        java.util.Set<Long> removed = new java.util.LinkedHashSet<Long>();
+        removed.add(Long.valueOf(prev.afterEvents.get(2).key()));
+        java.util.List<MidiFixer.InsertedEvent> inserted = new java.util.ArrayList<MidiFixer.InsertedEvent>();
+        inserted.add(new MidiFixer.InsertedEvent(0, 50L, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("pinto"), 0));
+
+        byte[] edited = MidiFixer.applyEditedEvents(prev.baseAfterBytes, overrides, removed, inserted);
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(edited));
+        Track t = seq.getTracks()[0];
+        assertEquals(6, t.size(), "0:di, 20:note60, 50:pinto, 60:note64, 100:' di blu', 200:eot");
+        assertEquals(0L, t.get(0).getTick(), "ev0 tick");
+        assertEquals("di", metaText(t.get(0)), "ev0 text");
+        assertEquals(20L, t.get(1).getTick(), "note 60 tick");
+        assertEquals(50L, t.get(2).getTick(), "inserted pinto tick");
+        assertEquals("pinto", metaText(t.get(2)), "inserted pinto text");
+        assertEquals(60L, t.get(3).getTick(), "running-status note 64 tick preserved");
+        assertEquals(0x90, t.get(3).getMessage().getStatus(), "running status materialized after inserted meta");
+        assertEquals(64, t.get(3).getMessage().getMessage()[1] & 0xFF, "note 64 pitch");
+        assertEquals(100L, t.get(4).getTick(), "merged event tick");
+        assertEquals(" di blu", metaText(t.get(4)), "merged event text");
+        assertEquals(200L, t.get(5).getTick(), "eot tick preserved after merge");
         passed++;
     }
 

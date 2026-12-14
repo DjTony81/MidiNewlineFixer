@@ -15,7 +15,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 ```bash
 java -jar MidiNewlineFixer.jar
 ```
-Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), pannello **Anteprima testo** integrato nel form principale (confronto Prima/Dopo, pannello **Dopo** modificabile con prima lettera di ogni evento Lyric/Text colorata in rosso e salvataggio diretto nel MIDI, accordi nascosti di default, marcatori `[0D]`/`[0A]` opzionali), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
+Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), pannello **Anteprima testo** integrato nel form principale (confronto Prima/Dopo, pannello **Dopo** modificabile con prima lettera di ogni evento Lyric/Text colorata in rosso, scorciatoie `Ctrl+Invio` per dividere/unire l'inizio sillaba e `Alt+←` / `Alt+→` per spostare il confine di una sillaba esistente, salvataggio diretto nel MIDI, accordi nascosti di default, marcatori `[0D]`/`[0A]` opzionali), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
 
 ### Riga di comando (CLI)
 ```bash

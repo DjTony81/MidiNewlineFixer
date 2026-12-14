@@ -18,6 +18,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -931,20 +932,52 @@ public final class MidiFixer {
         }
     }
 
+    public static final class InsertedEvent {
+        public final int trackIndex;
+        public final long tick;
+        public final int metaType;
+        public final byte[] payload;
+        public final int order;
+
+        public InsertedEvent(int trackIndex, long tick, int metaType, byte[] payload, int order) {
+            this.trackIndex = trackIndex;
+            this.tick = Math.max(0L, tick);
+            this.metaType = metaType;
+            this.payload = payload != null ? payload : new byte[0];
+            this.order = order;
+        }
+    }
+
     public static byte[] applyEditedEvents(byte[] data, Map<Long, byte[]> payloadOverrides) {
-        if (data == null || data.length < 14 || payloadOverrides == null || payloadOverrides.isEmpty()) {
+        return applyEditedEvents(data, payloadOverrides, null, null);
+    }
+
+    public static byte[] applyEditedEvents(byte[] data,
+                                           Map<Long, byte[]> payloadOverrides,
+                                           Set<Long> removedEventKeys,
+                                           List<InsertedEvent> insertedEvents) {
+        boolean hasOverrides = payloadOverrides != null && !payloadOverrides.isEmpty();
+        boolean hasRemovals = removedEventKeys != null && !removedEventKeys.isEmpty();
+        boolean hasInsertions = insertedEvents != null && !insertedEvents.isEmpty();
+        if (data == null || data.length < 14 || (!hasOverrides && !hasRemovals && !hasInsertions)) {
             return data;
         }
+        Map<Long, byte[]> ov = hasOverrides ? payloadOverrides : Collections.<Long, byte[]>emptyMap();
+        Set<Long> rem = hasRemovals ? removedEventKeys : Collections.<Long>emptySet();
+        List<InsertedEvent> ins = hasInsertions ? insertedEvents : Collections.<InsertedEvent>emptyList();
         if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
-            return applyEditedRiffMidi(data, payloadOverrides);
+            return applyEditedRiffMidi(data, ov, rem, ins);
         }
         if (matchesAscii(data, 0, "MThd")) {
-            return applyEditedSmf(data, payloadOverrides);
+            return applyEditedSmf(data, ov, rem, ins);
         }
         return data;
     }
 
-    private static byte[] applyEditedRiffMidi(byte[] data, Map<Long, byte[]> payloadOverrides) {
+    private static byte[] applyEditedRiffMidi(byte[] data,
+                                              Map<Long, byte[]> payloadOverrides,
+                                              Set<Long> removedEventKeys,
+                                              List<InsertedEvent> insertedEvents) {
         long riffSize = readUInt32LE(data, 4);
         int riffEnd = (int) Math.min(data.length, 8L + riffSize);
         ByteArrayOutputStream riffBody = new ByteArrayOutputStream(data.length);
@@ -965,7 +998,7 @@ public final class MidiFixer {
 
             if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
                 byte[] inner = Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
-                byte[] edited = applyEditedSmf(inner, payloadOverrides);
+                byte[] edited = applyEditedSmf(inner, payloadOverrides, removedEventKeys, insertedEvents);
                 riffBody.write(data, pos, 4); // "data"
                 writeUInt32LE(riffBody, edited.length);
                 riffBody.write(edited, 0, edited.length);
@@ -992,7 +1025,10 @@ public final class MidiFixer {
         return full.toByteArray();
     }
 
-    private static byte[] applyEditedSmf(byte[] data, Map<Long, byte[]> payloadOverrides) {
+    private static byte[] applyEditedSmf(byte[] data,
+                                         Map<Long, byte[]> payloadOverrides,
+                                         Set<Long> removedEventKeys,
+                                         List<InsertedEvent> insertedEvents) {
         long headerLen = readUInt32BE(data, 4);
         if (headerLen < 6 || 8L + headerLen > data.length) {
             return data;
@@ -1014,7 +1050,7 @@ public final class MidiFixer {
             int payloadStart = pos + 8;
             if (isMTrk) {
                 byte[] rewritten = applyEditedTrack(data, payloadStart, payloadStart + chunkLen,
-                        trackIndex, payloadOverrides);
+                        trackIndex, payloadOverrides, removedEventKeys, insertedEvents);
                 out.write(data, pos, 4); // "MTrk"
                 writeUInt32BE(out, rewritten.length);
                 out.write(rewritten, 0, rewritten.length);
@@ -1030,63 +1066,104 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
+    private static final class EditTrackEvent {
+        long tick;
+        byte[] rawBody;
+        boolean isMetaEdit;
+        int metaType;
+        byte[] payload;
+        boolean isEndOfTrack;
+        int impliedStatus; // non-zero if rawBody starts with a running-status data byte (< 0x80)
+        boolean removed;
+    }
+
     private static byte[] applyEditedTrack(byte[] data, int start, int end,
-                                           int trackIndex, Map<Long, byte[]> payloadOverrides) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start);
+                                           int trackIndex,
+                                           Map<Long, byte[]> payloadOverrides,
+                                           Set<Long> removedEventKeys,
+                                           List<InsertedEvent> insertedEvents) {
+        List<InsertedEvent> trackInserts = new ArrayList<InsertedEvent>();
+        for (InsertedEvent ie : insertedEvents) {
+            if (ie.trackIndex == trackIndex) {
+                trackInserts.add(ie);
+            }
+        }
+        Collections.sort(trackInserts, new Comparator<InsertedEvent>() {
+            @Override
+            public int compare(InsertedEvent a, InsertedEvent b) {
+                int c = Long.compare(a.tick, b.tick);
+                return c != 0 ? c : Integer.compare(a.order, b.order);
+            }
+        });
+
+        List<EditTrackEvent> events = new ArrayList<EditTrackEvent>();
         int pos = start;
         int runningStatus = 0;
         int eventIndex = 0;
+        long absTick = 0;
         boolean modified = false;
+        int unparsedStart = -1;
 
         while (pos < end) {
             int eventStart = pos;
             VlqResult delta = readVlq(data, pos, end);
             if (!delta.ok) {
-                out.write(data, eventStart, end - eventStart);
-                return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                unparsedStart = eventStart;
+                break;
             }
             pos = delta.nextPos;
             if (pos >= end) {
-                out.write(data, eventStart, end - eventStart);
-                return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                unparsedStart = eventStart;
+                break;
             }
-
+            absTick += delta.value;
+            int bodyStart = pos;
             int b = data[pos] & 0xFF;
+
+            EditTrackEvent ev = new EditTrackEvent();
+            ev.tick = absTick;
+
             if (b == 0xFF) {
                 if (pos + 2 >= end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
                 int metaType = data[pos + 1] & 0xFF;
                 VlqResult lenRes = readVlq(data, pos + 2, end);
                 if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
                 int nextPos = lenRes.nextPos + (int) lenRes.value;
+                ev.metaType = metaType;
+                ev.isEndOfTrack = (metaType == 0x2F);
                 long key = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
-                byte[] replacement = payloadOverrides.get(Long.valueOf(key));
-                if (replacement != null && (metaType == META_LYRIC || metaType == META_TEXT)) {
-                    writeVlq(out, delta.value);
-                    out.write(0xFF);
-                    out.write(metaType);
-                    writeVlq(out, replacement.length);
-                    out.write(replacement, 0, replacement.length);
+                if ((metaType == META_LYRIC || metaType == META_TEXT) && removedEventKeys.contains(Long.valueOf(key))) {
+                    ev.removed = true;
                     modified = true;
                 } else {
-                    out.write(data, eventStart, nextPos - eventStart);
+                    byte[] replacement = payloadOverrides.get(Long.valueOf(key));
+                    if (replacement != null && (metaType == META_LYRIC || metaType == META_TEXT)) {
+                        ev.isMetaEdit = true;
+                        ev.payload = replacement;
+                        modified = true;
+                    } else {
+                        ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                    }
                 }
+                events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             } else if (b == 0xF0 || b == 0xF7) {
                 runningStatus = 0;
                 VlqResult lenRes = readVlq(data, pos + 1, end);
                 if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
                 int nextPos = lenRes.nextPos + (int) lenRes.value;
-                out.write(data, eventStart, nextPos - eventStart);
+                ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             } else if (b >= 0x80 && b <= 0xEF) {
@@ -1094,24 +1171,27 @@ public final class MidiFixer {
                 int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
                 int nextPos = pos + 1 + dataBytes;
                 if (nextPos > end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
-                out.write(data, eventStart, nextPos - eventStart);
+                ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             } else if (b < 0x80) {
                 if (runningStatus < 0x80 || runningStatus > 0xEF) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
                 int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
                 int nextPos = pos + dataBytes;
                 if (nextPos > end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
-                out.write(data, eventStart, nextPos - eventStart);
+                ev.impliedStatus = runningStatus;
+                ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             } else {
@@ -1121,15 +1201,103 @@ public final class MidiFixer {
                 int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
                 int nextPos = pos + 1 + dataBytes;
                 if (nextPos > end) {
-                    out.write(data, eventStart, end - eventStart);
-                    return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+                    unparsedStart = eventStart;
+                    break;
                 }
-                out.write(data, eventStart, nextPos - eventStart);
+                ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             }
         }
-        return modified ? out.toByteArray() : Arrays.copyOfRange(data, start, end);
+
+        if (!trackInserts.isEmpty()) {
+            modified = true;
+            long maxTick = events.isEmpty() ? 0L : events.get(events.size() - 1).tick;
+            for (InsertedEvent ie : trackInserts) {
+                long clampedTick = Math.min(ie.tick, maxTick);
+                EditTrackEvent newEv = new EditTrackEvent();
+                newEv.tick = clampedTick;
+                newEv.isMetaEdit = true;
+                newEv.metaType = ie.metaType;
+                newEv.payload = ie.payload;
+
+                int insertAt = events.size();
+                for (int i = 0; i < events.size(); i++) {
+                    EditTrackEvent cur = events.get(i);
+                    if (cur.isEndOfTrack) {
+                        insertAt = i;
+                        break;
+                    }
+                    if (cur.tick > clampedTick) {
+                        insertAt = i;
+                        break;
+                    }
+                }
+                events.add(insertAt, newEv);
+            }
+        }
+
+        if (!modified) {
+            return Arrays.copyOfRange(data, start, end);
+        }
+
+        int lastKeptIdx = -1;
+        for (int i = events.size() - 1; i >= 0; i--) {
+            if (!events.get(i).removed) {
+                lastKeptIdx = i;
+                break;
+            }
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start + trackInserts.size() * 16);
+        long prevTick = 0;
+        int emittedRunningStatus = 0;
+
+        for (int i = 0; i < events.size(); i++) {
+            EditTrackEvent ev = events.get(i);
+            if (ev.removed) {
+                if (i < lastKeptIdx) {
+                    continue;
+                }
+                long dt = Math.max(0L, ev.tick - prevTick);
+                prevTick = ev.tick;
+                writeVlq(out, dt);
+                out.write(0xFF);
+                out.write(ev.metaType);
+                out.write(0x00);
+                emittedRunningStatus = 0;
+                continue;
+            }
+            long dt = Math.max(0L, ev.tick - prevTick);
+            prevTick = ev.tick;
+            writeVlq(out, dt);
+            if (ev.isMetaEdit) {
+                out.write(0xFF);
+                out.write(ev.metaType);
+                writeVlq(out, ev.payload.length);
+                out.write(ev.payload, 0, ev.payload.length);
+                emittedRunningStatus = 0;
+            } else {
+                if (ev.impliedStatus != 0 && emittedRunningStatus != ev.impliedStatus) {
+                    out.write(ev.impliedStatus);
+                    emittedRunningStatus = ev.impliedStatus;
+                } else if (ev.rawBody.length > 0) {
+                    int b0 = ev.rawBody[0] & 0xFF;
+                    if (b0 >= 0x80 && b0 <= 0xEF) {
+                        emittedRunningStatus = b0;
+                    } else if (b0 == 0xF0 || b0 == 0xF7 || (b0 >= 0xF1 && b0 <= 0xF6) || b0 == 0xFF) {
+                        emittedRunningStatus = 0;
+                    }
+                }
+                out.write(ev.rawBody, 0, ev.rawBody.length);
+            }
+        }
+
+        if (unparsedStart >= 0 && unparsedStart < end) {
+            out.write(data, unparsedStart, end - unparsedStart);
+        }
+        return out.toByteArray();
     }
 
     public static boolean isChordEvent(String trackName, int metaType, byte[] payload) {
