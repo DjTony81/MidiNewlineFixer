@@ -72,23 +72,23 @@ public class MidiNewlineFixer extends JFrame {
 
     private final DefaultTableModel tableModel;
     private final JTable resultsTable;
-    private final List<Path> rowPaths = new ArrayList<Path>();
+    private final List<CommandLine.FileEntry> rowEntries = new ArrayList<CommandLine.FileEntry>();
     private final TextPreviewPanel previewPanel = new TextPreviewPanel();
 
     private SwingWorker<Void, RowResult> activeWorker;
     private File lastDirectory;
-    private Path previewedFile;
+    private CommandLine.FileEntry previewedEntry;
     private boolean busy = false;
 
     private static final class RowResult {
-        final Path path;
+        final CommandLine.FileEntry entry;
         final String file;
         final String status;
         final int fixes;
         final String details;
 
-        RowResult(Path path, String file, String status, int fixes, String details) {
-            this.path = path;
+        RowResult(CommandLine.FileEntry entry, String file, String status, int fixes, String details) {
+            this.entry = entry;
             this.file = file;
             this.status = status;
             this.fixes = fixes;
@@ -267,8 +267,8 @@ public class MidiNewlineFixer extends JFrame {
         });
         btnClear.addActionListener(e -> {
             tableModel.setRowCount(0);
-            rowPaths.clear();
-            previewedFile = null;
+            rowEntries.clear();
+            previewedEntry = null;
             previewPanel.clearPreview();
             progressBar.setValue(0);
             progressBar.setString("");
@@ -295,8 +295,8 @@ public class MidiNewlineFixer extends JFrame {
         });
 
         java.awt.event.ActionListener refreshPreviewListener = e -> {
-            if (!busy && previewedFile != null) {
-                updatePreview(previewedFile);
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry);
             }
         };
         chkLyric.addActionListener(refreshPreviewListener);
@@ -419,8 +419,8 @@ public class MidiNewlineFixer extends JFrame {
         final MidiFixer.Options options = buildCurrentOptions(dryRun);
 
         tableModel.setRowCount(0);
-        rowPaths.clear();
-        previewedFile = null;
+        rowEntries.clear();
+        previewedEntry = null;
         previewPanel.clearPreview();
         setBusy(true);
         progressBar.setIndeterminate(true);
@@ -464,7 +464,7 @@ public class MidiNewlineFixer extends JFrame {
                         Path outPath = entry.resolveOutput(outDir);
                         if (outPath != null && !usedOutputs.add(outPath.toAbsolutePath().normalize())) {
                             errorFiles++;
-                            publish(new RowResult(entry.inputFile, displayPath, "Errore", 0,
+                            publish(new RowResult(entry, displayPath, "Errore", 0,
                                     "Conflitto di destinazione in output: " + outPath));
                             processedFiles++;
                             final int done = processedFiles;
@@ -477,20 +477,20 @@ public class MidiNewlineFixer extends JFrame {
                         MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
                         if (!res.validMidi) {
                             errorFiles++;
-                            publish(new RowResult(entry.inputFile, displayPath, "Errore", 0, res.error));
+                            publish(new RowResult(entry, displayPath, "Errore", 0, res.error));
                         } else if (res.totalFixes() > 0) {
                             affectedFiles++;
                             totalFixes += res.totalFixes();
                             String status = dryRun ? "Da correggere" : "Corretto";
-                            publish(new RowResult(entry.inputFile, displayPath, status, res.totalFixes(),
+                            publish(new RowResult(entry, displayPath, status, res.totalFixes(),
                                     CommandLine.formatDetails(res)));
                         } else {
-                            publish(new RowResult(entry.inputFile, displayPath, "OK", 0,
+                            publish(new RowResult(entry, displayPath, "OK", 0,
                                     res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
                         }
                     } catch (IOException e) {
                         errorFiles++;
-                        publish(new RowResult(entry.inputFile, displayPath, "Errore", 0, e.getMessage()));
+                        publish(new RowResult(entry, displayPath, "Errore", 0, e.getMessage()));
                     }
 
                     processedFiles++;
@@ -506,7 +506,7 @@ public class MidiNewlineFixer extends JFrame {
             @Override
             protected void process(List<RowResult> chunks) {
                 for (RowResult r : chunks) {
-                    rowPaths.add(r.path);
+                    rowEntries.add(r.entry);
                     tableModel.addRow(new Object[]{r.file, r.status, Integer.valueOf(r.fixes), r.details});
                 }
             }
@@ -564,12 +564,16 @@ public class MidiNewlineFixer extends JFrame {
             return;
         }
         String outText = outputDirField.getText().trim();
-        Path outPath = outText.isEmpty() ? null : Paths.get(outText).resolve(file.getFileName());
+        Path outDir = outText.isEmpty() ? null : Paths.get(outText);
+        CommandLine.FileEntry entry = (previewedEntry != null && file.equals(previewedEntry.inputFile))
+                ? previewedEntry
+                : new CommandLine.FileEntry(file, null);
+        Path outPath = entry.resolveOutput(outDir);
         try {
             MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, chkBackup.isSelected());
             Path savedTarget = (outPath != null) ? outPath : file;
             statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
-            updatePreview(savedTarget);
+            updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir));
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this,
                     "Errore durante il salvataggio: " + ex.getMessage(),
@@ -581,14 +585,19 @@ public class MidiNewlineFixer extends JFrame {
         int viewRow = resultsTable.getSelectedRow();
         if (viewRow >= 0) {
             int modelRow = resultsTable.convertRowIndexToModel(viewRow);
-            if (modelRow >= 0 && modelRow < rowPaths.size()) {
-                updatePreview(rowPaths.get(modelRow));
+            if (modelRow >= 0 && modelRow < rowEntries.size()) {
+                updatePreview(rowEntries.get(modelRow));
             }
         }
     }
 
     private void updatePreview(Path file) {
-        previewedFile = file;
+        updatePreview(new CommandLine.FileEntry(file, null));
+    }
+
+    private void updatePreview(CommandLine.FileEntry entry) {
+        Path file = entry.inputFile;
+        previewedEntry = entry;
         if (!chkLyric.isSelected() && !chkText.isSelected()) {
             previewPanel.showError(file, "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01).");
             return;
