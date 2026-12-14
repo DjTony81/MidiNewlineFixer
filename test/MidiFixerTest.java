@@ -482,6 +482,19 @@ public class MidiFixerTest {
         MidiFixer.PreviewData prevKeep = MidiFixer.buildPreview(smf, keepLead);
         assertEquals("\nNel blu\ndipinto\nVolare", prevKeep.afterText, "keepLead keeps 1 leading newline");
         assertTrue(resKeep.totalFixes() > 0, "keepLead still collapses duplicates");
+
+        // A disabled newline-only Text event must NOT block leading newline removal on the first Lyric
+        byte[] disabledLead = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r\nNel blu".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options lyricOnly = new MidiFixer.Options();
+        lyricOnly.fixText = false;
+        MidiFixer.Result resDisabled = MidiFixer.fixBytes(disabledLead, lyricOnly);
+        assertEquals(2, resDisabled.lyricFixes, "disabled newline-only Text does not block leading strip");
+        Sequence seqDis = MidiSystem.getSequence(new ByteArrayInputStream(resDisabled.outputBytes));
+        assertEquals("Nel blu", metaText(seqDis.getTracks()[0].get(1)), "lyric leading newlines stripped");
         passed++;
     }
 
