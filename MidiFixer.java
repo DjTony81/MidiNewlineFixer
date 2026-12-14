@@ -1,6 +1,11 @@
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -911,7 +916,19 @@ public final class MidiFixer {
             return new byte[0];
         }
         String normalized = text.replace("\r\n", "\r").replace('\n', '\r');
-        return normalized.getBytes(MIDI_TEXT_CHARSET);
+        CharsetEncoder encoder = MIDI_TEXT_CHARSET.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            ByteBuffer bb = encoder.encode(CharBuffer.wrap(normalized));
+            byte[] out = new byte[bb.remaining()];
+            bb.get(out);
+            return out;
+        } catch (CharacterCodingException ex) {
+            throw new IllegalArgumentException(
+                    "Il testo contiene caratteri non supportati dalla codifica MIDI ("
+                            + MIDI_TEXT_CHARSET.name() + ").", ex);
+        }
     }
 
     public static byte[] applyEditedEvents(byte[] data, Map<Long, byte[]> payloadOverrides) {

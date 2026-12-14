@@ -568,6 +568,14 @@ public class MidiFixerTest {
         assertEquals(140L, t.get(3).getTick(), "ev3 tick preserved");
         assertEquals("cielo\rdipinto", metaText(t.get(3)), "ev3 edited with CR");
         assertEquals(150L, t.get(4).getTick(), "eot tick preserved");
+
+        boolean rejected = false;
+        try {
+            MidiFixer.encodeEditedText("Ciao \u2603");
+        } catch (IllegalArgumentException ex) {
+            rejected = true;
+        }
+        assertTrue(rejected, "non-Windows-1252 character rejected instead of '?'");
         passed++;
     }
 

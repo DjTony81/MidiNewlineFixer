@@ -12,6 +12,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -414,14 +415,22 @@ public class TextPreviewPanel extends JPanel {
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
         int count = eventSpans.size();
-        for (int i = 0; i < count; i++) {
-            int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
-            int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
-            if (s < 0) s = 0;
-            if (e > docLen) e = docLen;
-            String seg = (s < e) ? fullText.substring(s, e) : "";
-            byte[] encoded = MidiFixer.encodeEditedText(seg);
-            overrides.put(Long.valueOf(eventSpans.get(i).event.key()), encoded);
+        try {
+            for (int i = 0; i < count; i++) {
+                int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
+                int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
+                if (s < 0) s = 0;
+                if (e > docLen) e = docLen;
+                String seg = (s < e) ? fullText.substring(s, e) : "";
+                byte[] encoded = MidiFixer.encodeEditedText(seg);
+                overrides.put(Long.valueOf(eventSpans.get(i).event.key()), encoded);
+            }
+        } catch (IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this,
+                    ex.getMessage(),
+                    "Caratteri non supportati",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
         }
 
         byte[] editedBytes = MidiFixer.applyEditedEvents(currentPreview.baseAfterBytes, overrides);
