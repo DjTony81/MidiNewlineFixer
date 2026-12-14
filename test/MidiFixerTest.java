@@ -428,6 +428,18 @@ public class MidiFixerTest {
         // Second pass must report 0 fixes
         assertEquals(0, MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options()).totalFixes(),
                 "idempotent second pass");
+
+        // Intervening Text event must prevent cross-event merging between surrounding Lyric events
+        byte[] interleaved = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Riga1\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "Riga2".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\rRiga3".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result interRes = MidiFixer.fixBytes(interleaved, new MidiFixer.Options());
+        assertEquals(0, interRes.totalFixes(), "intervening Text breaks cross-event Lyric pairing");
+        MidiFixer.PreviewData interPrev = MidiFixer.buildPreview(interleaved, new MidiFixer.Options());
+        assertEquals("Riga1\nRiga2\nRiga3", interPrev.afterText, "interleaved preview preserves line break");
         passed++;
     }
 

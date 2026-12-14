@@ -292,6 +292,7 @@ public final class MidiFixer {
         long deltaTime;
         boolean isTargetMeta;
         int metaType;
+        boolean hasNonEmptyMetaPayload;
         byte[] payload;
         byte[] rawBody;
         boolean trailingPaired;
@@ -346,11 +347,12 @@ public final class MidiFixer {
 
                 TrackEvent ev = new TrackEvent();
                 ev.deltaTime = delta.value;
+                ev.metaType = metaType;
+                ev.hasNonEmptyMetaPayload = payloadLen > 0;
                 boolean isTarget = (metaType == META_LYRIC && options.fixLyric)
                         || (metaType == META_TEXT && options.fixText);
                 if (isTarget) {
                     ev.isTargetMeta = true;
-                    ev.metaType = metaType;
                     ev.payload = Arrays.copyOfRange(data, payloadStart, nextPos);
                 } else {
                     ev.isTargetMeta = false;
@@ -436,6 +438,13 @@ public final class MidiFixer {
         for (int idx = 0; idx < events.size(); idx++) {
             TrackEvent ev = events.get(idx);
             if (!ev.isTargetMeta) {
+                if (ev.hasNonEmptyMetaPayload) {
+                    if (ev.metaType == META_LYRIC) {
+                        lastText = null;
+                    } else if (ev.metaType == META_TEXT) {
+                        lastLyric = null;
+                    }
+                }
                 continue;
             }
 
@@ -501,8 +510,10 @@ public final class MidiFixer {
             if (!ev.removed && ev.payload.length > 0) {
                 if (ev.metaType == META_LYRIC) {
                     lastLyric = ev;
+                    lastText = null;
                 } else {
                     lastText = ev;
+                    lastLyric = null;
                 }
             }
         }
