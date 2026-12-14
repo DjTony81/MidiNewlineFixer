@@ -59,8 +59,6 @@ public class MidiNewlineFixer extends JFrame {
     private final JCheckBox chkLyric = new JCheckBox("Lyric (FF 05)", true);
     private final JCheckBox chkText = new JCheckBox("Text (FF 01)", true);
     private final JCheckBox chkCrossEvent = new JCheckBox("Anche tra eventi consecutivi", true);
-    private final JCheckBox chkDuplicates = new JCheckBox("Elimina doppi 0D/0A", true);
-    private final JCheckBox chkLeading = new JCheckBox("Elimina a capo iniziale", true);
     private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
     private final JCheckBox chkBackup = new JCheckBox("Crea backup (.bak)", true);
 
@@ -225,8 +223,6 @@ public class MidiNewlineFixer extends JFrame {
         chkLyric.setToolTipText("Correggi i meta-eventi Lyric (FF 05)");
         chkText.setToolTipText("Correggi i meta-eventi Text (FF 01)");
         chkCrossEvent.setToolTipText("Unisci anche gli a capo 0D/0A divisi tra la fine di un evento e l'inizio del successivo");
-        chkDuplicates.setToolTipText("Riduce anche sequenze consecutive dello stesso carattere (0D 0D, 0A 0A, ecc.) a un solo a capo");
-        chkLeading.setToolTipText("Elimina eventuali a capo 0D/0A iniziali prima del primo testo della traccia");
         chkRecursive.setToolTipText("Scansiona anche tutte le sottocartelle");
         chkBackup.setToolTipText("Crea una copia .bak del file originale prima di sovrascriverlo sul posto");
         extField.setToolTipText("Estensioni da includere nelle cartelle, separate da virgola (* = tutti i file)");
@@ -235,8 +231,6 @@ public class MidiNewlineFixer extends JFrame {
         targetRow.add(new JLabel("Riduci a capo doppi a:"));
         targetRow.add(radioCR);
         targetRow.add(radioLF);
-        targetRow.add(chkDuplicates);
-        targetRow.add(chkLeading);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
@@ -328,8 +322,6 @@ public class MidiNewlineFixer extends JFrame {
         chkLyric.addActionListener(refreshPreviewListener);
         chkText.addActionListener(refreshPreviewListener);
         chkCrossEvent.addActionListener(refreshPreviewListener);
-        chkDuplicates.addActionListener(refreshPreviewListener);
-        chkLeading.addActionListener(refreshPreviewListener);
     }
 
     private void chooseFile() {
@@ -579,8 +571,8 @@ public class MidiNewlineFixer extends JFrame {
         options.fixLyric = chkLyric.isSelected();
         options.fixText = chkText.isSelected();
         options.fixCrossEvent = chkCrossEvent.isSelected();
-        options.collapseDuplicates = chkDuplicates.isSelected();
-        options.stripLeadingNewlines = chkLeading.isSelected();
+        options.collapseDuplicates = true;
+        options.stripLeadingNewlines = true;
         options.dryRun = dryRun;
         options.createBackup = chkBackup.isSelected();
         return options;
@@ -633,8 +625,6 @@ public class MidiNewlineFixer extends JFrame {
         chkLyric.setEnabled(!busy);
         chkText.setEnabled(!busy);
         chkCrossEvent.setEnabled(!busy);
-        chkDuplicates.setEnabled(!busy);
-        chkLeading.setEnabled(!busy);
         chkRecursive.setEnabled(!busy);
         chkBackup.setEnabled(!busy);
     }

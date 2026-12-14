@@ -27,8 +27,6 @@ Opzioni principali:
 - `-no-recursive`: non scendere nelle sottocartelle
 - `-no-lyric` / `-no-text`: disattiva `FF 05` o `FF 01`
 - `-no-cross-event`: non unire `0D`/`0A` divisi tra due eventi consecutivi
-- `-no-duplicates`: non ridurre `0D 0D` / `0A 0A` consecutivi
-- `-no-leading`: non eliminare gli a capo `0D`/`0A` iniziali prima del primo testo
 - `-dry-run`: solo analisi senza scrivere su disco
 - `-backup`: crea copia `.bak` prima di sovrascrivere
 - `-out <cartella>`: salva i file corretti in una cartella di output
