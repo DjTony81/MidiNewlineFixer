@@ -284,7 +284,7 @@ public class MidiNewlineFixer extends JFrame {
         resultsTable.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override
             public void mouseClicked(java.awt.event.MouseEvent e) {
-                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e) && btnPreview.isEnabled()) {
                     int viewRow = resultsTable.rowAtPoint(e.getPoint());
                     if (viewRow >= 0) {
                         int modelRow = resultsTable.convertRowIndexToModel(viewRow);
