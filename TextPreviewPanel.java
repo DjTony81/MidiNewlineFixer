@@ -3,14 +3,21 @@ import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Insets;
+import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -18,6 +25,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextPane;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
 import javax.swing.event.DocumentEvent;
@@ -63,6 +71,7 @@ public class TextPreviewPanel extends JPanel {
     private MidiFixer.PreviewData currentPreview;
     private SaveHandler saveHandler;
     private final List<EventSpan> eventSpans = new ArrayList<EventSpan>();
+    private final Set<Long> removedEventKeys = new LinkedHashSet<Long>();
     private boolean updatingDocument = false;
     private boolean highlightPending = false;
     private boolean dirty = false;
@@ -70,16 +79,42 @@ public class TextPreviewPanel extends JPanel {
     private int lastRemovedSpan = -1;
 
     private static final class EventSpan {
-        final MidiFixer.PreviewEvent event;
+        final MidiFixer.PreviewEvent event; // null for newly inserted (split) events
         final String originalText;
+        final int trackIndex;
+        final long tick;
+        final int metaType;
+        final int anchorEventIndex;
+        final boolean isInserted;
         int start;
         int end;
 
         EventSpan(MidiFixer.PreviewEvent event, String originalText, int start, int end) {
             this.event = event;
             this.originalText = originalText;
+            this.trackIndex = event.trackIndex;
+            this.tick = event.tick;
+            this.metaType = event.metaType;
+            this.anchorEventIndex = event.eventIndex;
+            this.isInserted = false;
             this.start = start;
             this.end = end;
+        }
+
+        private EventSpan(int trackIndex, long tick, int metaType, int anchorEventIndex, int start, int end) {
+            this.event = null;
+            this.originalText = null;
+            this.trackIndex = trackIndex;
+            this.tick = tick;
+            this.metaType = metaType;
+            this.anchorEventIndex = anchorEventIndex;
+            this.isInserted = true;
+            this.start = start;
+            this.end = end;
+        }
+
+        static EventSpan inserted(int trackIndex, long tick, int metaType, int anchorEventIndex, int start, int end) {
+            return new EventSpan(trackIndex, tick, metaType, anchorEventIndex, start, end);
         }
     }
 
@@ -115,7 +150,8 @@ public class TextPreviewPanel extends JPanel {
         afterPane.setMargin(new Insets(5, 7, 5, 7));
         afterPane.setBackground(Color.WHITE);
         afterPane.setForeground(new Color(25, 25, 25));
-        afterPane.setToolTipText("Testo corretto modificabile (la prima lettera di ogni evento Lyric/Text e' in rosso)");
+        afterPane.setToolTipText("Testo corretto modificabile (prima lettera di ogni evento in rosso; Ctrl+Invio: dividi/unisci sillaba; Alt+Sinistra/Destra: sposta inizio sillaba)");
+        installSyllableShortcuts();
 
         ((AbstractDocument) afterPane.getStyledDocument()).setDocumentFilter(new DocumentFilter() {
             @Override
@@ -219,8 +255,43 @@ public class TextPreviewPanel extends JPanel {
         controls.add(btnSaveEdits);
         topBar.add(controls, BorderLayout.EAST);
 
+        JLabel shortcutHint = new JLabel(
+                "Scorciatoie pannello Dopo: Ctrl+Invio = dividi/unisci inizio sillaba | Alt+\u2190 / Alt+\u2192 = sposta confine sillaba");
+        shortcutHint.setForeground(new Color(95, 95, 95));
+        shortcutHint.setFont(shortcutHint.getFont().deriveFont(Font.PLAIN, 11f));
+
         add(topBar, BorderLayout.NORTH);
         add(split, BorderLayout.CENTER);
+        add(shortcutHint, BorderLayout.SOUTH);
+    }
+
+    private void installSyllableShortcuts() {
+        javax.swing.InputMap im = afterPane.getInputMap(JComponent.WHEN_FOCUSED);
+        javax.swing.ActionMap am = afterPane.getActionMap();
+
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK), "toggleSyllableBoundary");
+        am.put("toggleSyllableBoundary", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                toggleSyllableBoundary();
+            }
+        });
+
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.ALT_DOWN_MASK), "shiftSyllableLeft");
+        am.put("shiftSyllableLeft", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                shiftSyllableBoundary(-1);
+            }
+        });
+
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.ALT_DOWN_MASK), "shiftSyllableRight");
+        am.put("shiftSyllableRight", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                shiftSyllableBoundary(1);
+            }
+        });
     }
 
     public void setSaveHandler(SaveHandler handler) {
@@ -235,6 +306,7 @@ public class TextPreviewPanel extends JPanel {
         currentFile = null;
         currentPreview = null;
         eventSpans.clear();
+        removedEventKeys.clear();
         dirty = false;
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
@@ -260,6 +332,7 @@ public class TextPreviewPanel extends JPanel {
         currentFile = file;
         currentPreview = null;
         eventSpans.clear();
+        removedEventKeys.clear();
         dirty = false;
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
@@ -335,6 +408,7 @@ public class TextPreviewPanel extends JPanel {
         updatingDocument = true;
         try {
             eventSpans.clear();
+            removedEventKeys.clear();
             lastRemovedOffset = -1;
             lastRemovedSpan = -1;
             StyledDocument doc = afterPane.getStyledDocument();
@@ -512,6 +586,110 @@ public class TextPreviewPanel extends JPanel {
         return firstNonNewline;
     }
 
+    private void toggleSyllableBoundary() {
+        if (!afterPane.isEditable() || currentPreview == null || eventSpans.isEmpty()) {
+            return;
+        }
+        StyledDocument doc = afterPane.getStyledDocument();
+        int docLen = doc.getLength();
+        String fullText;
+        try {
+            fullText = doc.getText(0, docLen);
+        } catch (BadLocationException e) {
+            return;
+        }
+
+        int caret = Math.max(0, Math.min(afterPane.getCaretPosition(), docLen));
+        int idx = findSpanAtCaret(caret);
+        if (idx < 0) {
+            return;
+        }
+
+        EventSpan cur = eventSpans.get(idx);
+        int firstVis = findFirstVisibleCharIndex(fullText, cur.start, cur.end);
+
+        // Merge with previous syllable if caret is at the start (or right on the red first visible char) of event idx > 0
+        if (idx > 0 && (caret == cur.start || (firstVis >= 0 && caret == firstVis))) {
+            EventSpan prev = eventSpans.get(idx - 1);
+            prev.end = cur.end;
+            if (!cur.isInserted && cur.event != null) {
+                removedEventKeys.add(Long.valueOf(cur.event.key()));
+            }
+            eventSpans.remove(idx);
+            lastRemovedOffset = -1;
+            lastRemovedSpan = -1;
+            onAfterEdited();
+            return;
+        }
+
+        // Split current event at caret if caret splits it into two non-empty parts
+        if (caret > cur.start && caret < cur.end) {
+            long nextTick = cur.tick;
+            for (int j = idx + 1; j < eventSpans.size(); j++) {
+                EventSpan nxt = eventSpans.get(j);
+                if (nxt.trackIndex == cur.trackIndex && nxt.tick > cur.tick) {
+                    nextTick = nxt.tick;
+                    break;
+                }
+            }
+            long midTick = (nextTick > cur.tick) ? (cur.tick + (nextTick - cur.tick) / 2L) : cur.tick;
+            EventSpan right = EventSpan.inserted(
+                    cur.trackIndex, midTick, cur.metaType, cur.anchorEventIndex, caret, cur.end);
+            cur.end = caret;
+            eventSpans.add(idx + 1, right);
+            lastRemovedOffset = -1;
+            lastRemovedSpan = -1;
+            onAfterEdited();
+        }
+    }
+
+    private void shiftSyllableBoundary(int delta) {
+        if (!afterPane.isEditable() || currentPreview == null || eventSpans.size() < 2) {
+            return;
+        }
+        int docLen = afterPane.getStyledDocument().getLength();
+        int caret = Math.max(0, Math.min(afterPane.getCaretPosition(), docLen));
+        int idx = findSpanAtCaret(caret);
+        if (idx < 0) {
+            return;
+        }
+        int rightIdx = (idx > 0) ? idx : 1;
+        EventSpan left = eventSpans.get(rightIdx - 1);
+        EventSpan right = eventSpans.get(rightIdx);
+
+        if (delta < 0) {
+            if (left.end - left.start <= 1) {
+                return;
+            }
+            left.end--;
+            right.start--;
+        } else if (delta > 0) {
+            if (right.end - right.start <= 1) {
+                return;
+            }
+            left.end++;
+            right.start++;
+        } else {
+            return;
+        }
+
+        lastRemovedOffset = -1;
+        lastRemovedSpan = -1;
+        afterPane.setCaretPosition(Math.max(0, Math.min(right.start, docLen)));
+        onAfterEdited();
+    }
+
+    private int findSpanAtCaret(int caret) {
+        int count = eventSpans.size();
+        for (int i = 0; i < count; i++) {
+            EventSpan span = eventSpans.get(i);
+            if (caret >= span.start && caret < span.end) {
+                return i;
+            }
+        }
+        return count > 0 ? (count - 1) : -1;
+    }
+
     private void triggerSave() {
         if (currentFile == null || currentPreview == null || currentPreview.baseAfterBytes == null
                 || saveHandler == null || eventSpans.isEmpty()) {
@@ -527,14 +705,20 @@ public class TextPreviewPanel extends JPanel {
         }
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
+        List<MidiFixer.InsertedEvent> insertedEvents = new ArrayList<MidiFixer.InsertedEvent>();
         int count = eventSpans.size();
+        int insertOrder = 0;
         try {
             for (int i = 0; i < count; i++) {
                 EventSpan span = eventSpans.get(i);
                 int s = Math.max(0, Math.min(span.start, docLen));
                 int e = Math.max(s, Math.min(span.end, docLen));
                 String seg = (s < e) ? fullText.substring(s, e) : "";
-                if (!seg.equals(span.originalText)) {
+                if (span.isInserted) {
+                    byte[] encoded = MidiFixer.encodeEditedText(seg);
+                    insertedEvents.add(new MidiFixer.InsertedEvent(
+                            span.trackIndex, span.tick, span.metaType, encoded, insertOrder++, span.anchorEventIndex));
+                } else if (!seg.equals(span.originalText)) {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     overrides.put(Long.valueOf(span.event.key()), encoded);
                 }
@@ -547,7 +731,8 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
 
-        byte[] editedBytes = MidiFixer.applyEditedEvents(currentPreview.baseAfterBytes, overrides);
+        byte[] editedBytes = MidiFixer.applyEditedEvents(
+                currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents);
         saveHandler.onSaveEditedMidi(currentFile, editedBytes);
     }
 }
