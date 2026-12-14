@@ -329,6 +329,7 @@ public final class MidiFixer {
         int pos = start;
         int runningStatus = 0;
         int unparsedStart = -1;
+        String trackName = null;
 
         while (pos < end) {
             int eventStart = pos;
@@ -364,9 +365,12 @@ public final class MidiFixer {
                 ev.deltaTime = delta.value;
                 ev.metaType = metaType;
                 ev.hasNonEmptyMetaPayload = payloadLen > 0;
+                if (metaType == 0x03 && trackName == null && payloadLen > 0) {
+                    trackName = new String(data, payloadStart, payloadLen, MIDI_TEXT_CHARSET);
+                }
                 if (payloadLen > 0 && (metaType == META_LYRIC || metaType == META_TEXT)) {
                     for (int k = payloadStart; k < nextPos; k++) {
-                        if (!isNewline(data[k])) {
+                        if (!isNewline(data[k]) && !isBlankSeparator(data[k])) {
                             ev.hasNonNewlineMetaPayload = true;
                             break;
                         }
@@ -456,6 +460,7 @@ public final class MidiFixer {
         // Fix pass: leading newline stripping, intra-event and cross-event 0D/0A collapsing
         TrackEvent lastLyric = null;
         TrackEvent lastText = null;
+        TrackEvent lastTarget = null;
         boolean seenContent = false;
         byte target = options.targetByte;
 
@@ -466,11 +471,13 @@ public final class MidiFixer {
                     if (ev.metaType == META_LYRIC) {
                         lastText = null;
                         if (ev.hasNonNewlineMetaPayload) {
+                            lastTarget = null;
                             seenContent = true;
                         }
                     } else if (ev.metaType == META_TEXT) {
                         lastLyric = null;
                         if (ev.hasNonNewlineMetaPayload) {
+                            lastTarget = null;
                             seenContent = true;
                         }
                     }
@@ -478,18 +485,31 @@ public final class MidiFixer {
                 continue;
             }
 
-            // 0. Strip leading 0D/0A before the first actual text content in the track
-            if (options.stripLeadingNewlines && !seenContent && ev.payload.length > 0) {
-                int lead = 0;
-                while (lead < ev.payload.length && isNewline(ev.payload[lead])) {
-                    lead++;
-                }
-                if (lead > 0) {
-                    ev.payload = Arrays.copyOfRange(ev.payload, lead, ev.payload.length);
-                    if (ev.metaType == META_LYRIC) {
-                        tr.lyricFixes += lead;
+            boolean isChord = isChordEvent(trackName, ev.metaType, ev.payload);
+
+            // 0. Strip leading 0D/0A (and any blank separators before/between them) before the first actual text content
+            if (options.stripLeadingNewlines && !seenContent && !isChord && ev.payload.length > 0) {
+                int scan = 0;
+                int lastLeadNlEnd = 0;
+                int leadNlCount = 0;
+                while (scan < ev.payload.length) {
+                    byte bs = ev.payload[scan];
+                    if (isNewline(bs)) {
+                        leadNlCount++;
+                        scan++;
+                        lastLeadNlEnd = scan;
+                    } else if (isBlankSeparator(bs)) {
+                        scan++;
                     } else {
-                        tr.textFixes += lead;
+                        break;
+                    }
+                }
+                if (leadNlCount > 0) {
+                    ev.payload = Arrays.copyOfRange(ev.payload, lastLeadNlEnd, ev.payload.length);
+                    if (ev.metaType == META_LYRIC) {
+                        tr.lyricFixes += leadNlCount;
+                    } else {
+                        tr.textFixes += leadNlCount;
                     }
                     if (ev.payload.length == 0) {
                         ev.removed = true;
@@ -498,7 +518,7 @@ public final class MidiFixer {
                 }
             }
 
-            // 1. Intra-event pairs / consecutive newline runs
+            // 1. Intra-event pairs / consecutive newline runs (including whitespace-only blank lines between 0D/0A)
             IntraResult ir = collapseIntraEvent(ev.payload, target, options.collapseDuplicates);
             if (ir.fixes > 0) {
                 ev.payload = ir.bytes;
@@ -510,61 +530,92 @@ public final class MidiFixer {
                 }
             }
 
-            // 2. Cross-event boundary pair with previous event of the same metaType
-            if (options.fixCrossEvent && (options.collapseDuplicates || !ir.leadingPaired)) {
-                TrackEvent prev = (ev.metaType == META_LYRIC) ? lastLyric : lastText;
+            // 2. Cross-event boundary pair with previous target event
+            if (options.fixCrossEvent && !isChord && (options.collapseDuplicates || !ir.leadingPaired)) {
+                TrackEvent prev = options.collapseDuplicates
+                        ? lastTarget
+                        : ((ev.metaType == META_LYRIC) ? lastLyric : lastText);
                 if (prev != null && !prev.removed
                         && (options.collapseDuplicates || !prev.trailingPaired)
                         && prev.payload.length > 0 && ev.payload.length > 0) {
-                    byte prevLast = prev.payload[prev.payload.length - 1];
-                    byte curFirst = ev.payload[0];
-                    boolean isMixedPair = (prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR);
-                    boolean isSamePair = options.collapseDuplicates
-                            && ((prevLast == CR && curFirst == CR) || (prevLast == LF && curFirst == LF));
-                    if (isMixedPair || isSamePair) {
-                        if (prevLast == target) {
-                            // Keep prevLast, strip curFirst
-                            prev.trailingPaired = true;
-                            ev.payload = Arrays.copyOfRange(ev.payload, 1, ev.payload.length);
-                            if (ev.payload.length == 0) {
-                                ev.removed = true;
-                            }
-                        } else if (curFirst == target) {
-                            // Keep curFirst, strip prevLast
-                            prev.payload = Arrays.copyOfRange(prev.payload, 0, prev.payload.length - 1);
-                            if (prev.payload.length == 0) {
-                                prev.removed = true;
-                            }
-                            if (ev.payload.length == 1) {
-                                ev.trailingPaired = true;
-                            }
-                        } else {
-                            // Both are non-target (e.g. LF + LF with target CR): replace prevLast with target, strip curFirst
-                            prev.payload[prev.payload.length - 1] = target;
-                            prev.trailingPaired = true;
-                            ev.payload = Arrays.copyOfRange(ev.payload, 1, ev.payload.length);
-                            if (ev.payload.length == 0) {
-                                ev.removed = true;
-                            }
+                    int prevNlIdx = prev.payload.length - 1;
+                    if (options.collapseDuplicates) {
+                        while (prevNlIdx >= 0 && isBlankSeparator(prev.payload[prevNlIdx])) {
+                            prevNlIdx--;
                         }
-                        tr.crossEventFixes++;
-                        if (ev.metaType == META_LYRIC) {
-                            tr.lyricFixes++;
-                        } else {
-                            tr.textFixes++;
+                    }
+                    int curNlIdx = 0;
+                    if (options.collapseDuplicates) {
+                        while (curNlIdx < ev.payload.length && isBlankSeparator(ev.payload[curNlIdx])) {
+                            curNlIdx++;
+                        }
+                    }
+                    if (prevNlIdx >= 0 && curNlIdx < ev.payload.length) {
+                        byte prevLast = prev.payload[prevNlIdx];
+                        byte curFirst = ev.payload[curNlIdx];
+                        boolean isMixedPair = (prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR);
+                        boolean isSamePair = options.collapseDuplicates
+                                && ((prevLast == CR && curFirst == CR) || (prevLast == LF && curFirst == LF));
+                        if (isMixedPair || isSamePair) {
+                            if (prevLast == target) {
+                                // Keep prevLast (trim any trailing spaces after prevLast), strip through curFirst
+                                if (prevNlIdx + 1 < prev.payload.length) {
+                                    prev.payload = Arrays.copyOf(prev.payload, prevNlIdx + 1);
+                                }
+                                prev.trailingPaired = true;
+                                ev.payload = Arrays.copyOfRange(ev.payload, curNlIdx + 1, ev.payload.length);
+                                if (ev.payload.length == 0) {
+                                    ev.removed = true;
+                                }
+                            } else if (curFirst == target) {
+                                // Keep curFirst, strip prevLast (and any trailing spaces after it)
+                                prev.payload = Arrays.copyOf(prev.payload, prevNlIdx);
+                                if (prev.payload.length == 0) {
+                                    prev.removed = true;
+                                }
+                                if (curNlIdx > 0) {
+                                    ev.payload = Arrays.copyOfRange(ev.payload, curNlIdx, ev.payload.length);
+                                }
+                                if (ev.payload.length == 1) {
+                                    ev.trailingPaired = true;
+                                }
+                            } else {
+                                // Both are non-target (e.g. LF + LF with target CR): replace prevLast with target, strip curFirst
+                                prev.payload[prevNlIdx] = target;
+                                if (prevNlIdx + 1 < prev.payload.length) {
+                                    prev.payload = Arrays.copyOf(prev.payload, prevNlIdx + 1);
+                                }
+                                prev.trailingPaired = true;
+                                ev.payload = Arrays.copyOfRange(ev.payload, curNlIdx + 1, ev.payload.length);
+                                if (ev.payload.length == 0) {
+                                    ev.removed = true;
+                                }
+                            }
+                            tr.crossEventFixes++;
+                            if (ev.metaType == META_LYRIC) {
+                                tr.lyricFixes++;
+                            } else {
+                                tr.textFixes++;
+                            }
                         }
                     }
                 }
             }
 
             if (!ev.removed && ev.payload.length > 0) {
-                seenContent = true;
-                if (ev.metaType == META_LYRIC) {
-                    lastLyric = ev;
-                    lastText = null;
-                } else {
-                    lastText = ev;
-                    lastLyric = null;
+                boolean blankOnly = isWhitespaceOrNulOnly(ev.payload);
+                if (!isChord && !blankOnly) {
+                    if (hasVisibleText(ev.payload)) {
+                        seenContent = true;
+                    }
+                    lastTarget = ev;
+                    if (ev.metaType == META_LYRIC) {
+                        lastLyric = ev;
+                        lastText = null;
+                    } else {
+                        lastText = ev;
+                        lastLyric = null;
+                    }
                 }
             }
         }
@@ -662,6 +713,28 @@ public final class MidiFixer {
         return b == CR || b == LF;
     }
 
+    private static boolean isBlankSeparator(byte b) {
+        return b == 0x20 || b == 0x09 || b == 0x00;
+    }
+
+    private static boolean isWhitespaceOrNulOnly(byte[] payload) {
+        for (int i = 0; i < payload.length; i++) {
+            if (!isBlankSeparator(payload[i])) {
+                return false;
+            }
+        }
+        return payload.length > 0;
+    }
+
+    private static boolean hasVisibleText(byte[] payload) {
+        for (int i = 0; i < payload.length; i++) {
+            if (!isNewline(payload[i]) && !isBlankSeparator(payload[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static IntraResult collapseIntraEvent(byte[] payload, byte target, boolean collapseDuplicates) {
         int len = payload.length;
         if (len < 2) {
@@ -679,11 +752,21 @@ public final class MidiFixer {
             byte b0 = payload[i];
             if (collapseDuplicates && isNewline(b0)) {
                 int j = i + 1;
-                while (j < len && isNewline(payload[j])) {
-                    j++;
+                int lastNlEnd = j;
+                int nlCount = 1;
+                while (j < len) {
+                    byte bj = payload[j];
+                    if (isNewline(bj)) {
+                        nlCount++;
+                        j++;
+                        lastNlEnd = j;
+                    } else if (isBlankSeparator(bj)) {
+                        j++;
+                    } else {
+                        break;
+                    }
                 }
-                int runLen = j - i;
-                if (runLen >= 2) {
+                if (nlCount >= 2) {
                     if (i == 0) {
                         firstWasCollapsed = true;
                     }
@@ -693,8 +776,8 @@ public final class MidiFixer {
                         outPos = i;
                     }
                     buf[outPos++] = target;
-                    fixes += (runLen - 1);
-                    i = j;
+                    fixes += (nlCount - 1);
+                    i = lastNlEnd;
                     lastWasCollapsed = true;
                     continue;
                 }

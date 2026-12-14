@@ -35,6 +35,7 @@ public class MidiFixerTest {
         testHideChordsByDefault();
         testApplyEditedEventsPreservesTimingAndChords();
         testSplitAndMergeSyllableEventsPreserveTimingAndRunningStatus();
+        testCollapseNewlinesAcrossSpacesMixedMetaAndChords();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -642,6 +643,29 @@ public class MidiFixerTest {
         assertEquals("ab", metaText(stTrack.get(0)), "same-tick ev0");
         assertEquals("cd", metaText(stTrack.get(1)), "same-tick split stays before next same-tick lyric");
         assertEquals("ef", metaText(stTrack.get(2)), "same-tick ev1");
+        passed++;
+    }
+
+    private static void testCollapseNewlinesAcrossSpacesMixedMetaAndChords() throws Exception {
+        // Real-world karaoke cases that previously left 2+ consecutive 0D/0A:
+        // 1. Leading spaces + 0D 0A before first lyric (and chord before first lyric)
+        // 2. Intra-event 0D 20 0D and 0D 0A 20 20 0D 0A
+        // 3. Cross-event Lyric "Ciao\r" -> Text "\r" -> Lyric " " -> Lyric "[Am]" -> Lyric "\r\nMondo"
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "[C]".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "  \r\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Riga1\r \r\nRiga2\r\n  \r\n  Riga3\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, " ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "[Am7]".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r\nMondo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals("Riga1\nRiga2\n  Riga3\n Mondo", prev.afterText, "no double blank lines survive");
+        // Verify idempotence
+        MidiFixer.Result second = MidiFixer.fixBytes(prev.baseAfterBytes, new MidiFixer.Options());
+        assertEquals(0, second.totalFixes(), "idempotent after fix");
         passed++;
     }
 
