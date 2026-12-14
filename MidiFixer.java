@@ -1,11 +1,15 @@
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -32,6 +36,7 @@ public final class MidiFixer {
         public boolean fixLyric = true;
         public boolean fixText = true;
         public boolean fixCrossEvent = true;
+        public boolean collapseDuplicates = true;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -41,6 +46,7 @@ public final class MidiFixer {
             o.fixLyric = this.fixLyric;
             o.fixText = this.fixText;
             o.fixCrossEvent = this.fixCrossEvent;
+            o.collapseDuplicates = this.collapseDuplicates;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -286,6 +292,7 @@ public final class MidiFixer {
         long deltaTime;
         boolean isTargetMeta;
         int metaType;
+        boolean hasNonEmptyMetaPayload;
         byte[] payload;
         byte[] rawBody;
         boolean trailingPaired;
@@ -340,11 +347,12 @@ public final class MidiFixer {
 
                 TrackEvent ev = new TrackEvent();
                 ev.deltaTime = delta.value;
+                ev.metaType = metaType;
+                ev.hasNonEmptyMetaPayload = payloadLen > 0;
                 boolean isTarget = (metaType == META_LYRIC && options.fixLyric)
                         || (metaType == META_TEXT && options.fixText);
                 if (isTarget) {
                     ev.isTargetMeta = true;
-                    ev.metaType = metaType;
                     ev.payload = Arrays.copyOfRange(data, payloadStart, nextPos);
                 } else {
                     ev.isTargetMeta = false;
@@ -430,11 +438,18 @@ public final class MidiFixer {
         for (int idx = 0; idx < events.size(); idx++) {
             TrackEvent ev = events.get(idx);
             if (!ev.isTargetMeta) {
+                if (ev.hasNonEmptyMetaPayload) {
+                    if (ev.metaType == META_LYRIC) {
+                        lastText = null;
+                    } else if (ev.metaType == META_TEXT) {
+                        lastLyric = null;
+                    }
+                }
                 continue;
             }
 
-            // 1. Intra-event pairs
-            IntraResult ir = collapseIntraEvent(ev.payload, target);
+            // 1. Intra-event pairs / consecutive newline runs
+            IntraResult ir = collapseIntraEvent(ev.payload, target, options.collapseDuplicates);
             if (ir.fixes > 0) {
                 ev.payload = ir.bytes;
                 ev.trailingPaired = ir.trailingPaired;
@@ -446,13 +461,17 @@ public final class MidiFixer {
             }
 
             // 2. Cross-event boundary pair with previous event of the same metaType
-            if (options.fixCrossEvent && !ir.leadingPaired) {
+            if (options.fixCrossEvent && (options.collapseDuplicates || !ir.leadingPaired)) {
                 TrackEvent prev = (ev.metaType == META_LYRIC) ? lastLyric : lastText;
-                if (prev != null && !prev.removed && !prev.trailingPaired
+                if (prev != null && !prev.removed
+                        && (options.collapseDuplicates || !prev.trailingPaired)
                         && prev.payload.length > 0 && ev.payload.length > 0) {
                     byte prevLast = prev.payload[prev.payload.length - 1];
                     byte curFirst = ev.payload[0];
-                    if ((prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR)) {
+                    boolean isMixedPair = (prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR);
+                    boolean isSamePair = options.collapseDuplicates
+                            && ((prevLast == CR && curFirst == CR) || (prevLast == LF && curFirst == LF));
+                    if (isMixedPair || isSamePair) {
                         if (prevLast == target) {
                             // Keep prevLast, strip curFirst
                             prev.trailingPaired = true;
@@ -460,7 +479,7 @@ public final class MidiFixer {
                             if (ev.payload.length == 0) {
                                 ev.removed = true;
                             }
-                        } else {
+                        } else if (curFirst == target) {
                             // Keep curFirst, strip prevLast
                             prev.payload = Arrays.copyOfRange(prev.payload, 0, prev.payload.length - 1);
                             if (prev.payload.length == 0) {
@@ -468,6 +487,14 @@ public final class MidiFixer {
                             }
                             if (ev.payload.length == 1) {
                                 ev.trailingPaired = true;
+                            }
+                        } else {
+                            // Both are non-target (e.g. LF + LF with target CR): replace prevLast with target, strip curFirst
+                            prev.payload[prev.payload.length - 1] = target;
+                            prev.trailingPaired = true;
+                            ev.payload = Arrays.copyOfRange(ev.payload, 1, ev.payload.length);
+                            if (ev.payload.length == 0) {
+                                ev.removed = true;
                             }
                         }
                         tr.crossEventFixes++;
@@ -483,8 +510,10 @@ public final class MidiFixer {
             if (!ev.removed && ev.payload.length > 0) {
                 if (ev.metaType == META_LYRIC) {
                     lastLyric = ev;
+                    lastText = null;
                 } else {
                     lastText = ev;
+                    lastLyric = null;
                 }
             }
         }
@@ -556,7 +585,11 @@ public final class MidiFixer {
         }
     }
 
-    private static IntraResult collapseIntraEvent(byte[] payload, byte target) {
+    private static boolean isNewline(byte b) {
+        return b == CR || b == LF;
+    }
+
+    private static IntraResult collapseIntraEvent(byte[] payload, byte target, boolean collapseDuplicates) {
         int len = payload.length;
         if (len < 2) {
             return new IntraResult(payload, 0, false, false);
@@ -571,7 +604,28 @@ public final class MidiFixer {
         int i = 0;
         while (i < len) {
             byte b0 = payload[i];
-            if (i + 1 < len) {
+            if (collapseDuplicates && isNewline(b0)) {
+                int j = i + 1;
+                while (j < len && isNewline(payload[j])) {
+                    j++;
+                }
+                int runLen = j - i;
+                if (runLen >= 2) {
+                    if (i == 0) {
+                        firstWasCollapsed = true;
+                    }
+                    if (buf == null) {
+                        buf = new byte[len];
+                        System.arraycopy(payload, 0, buf, 0, i);
+                        outPos = i;
+                    }
+                    buf[outPos++] = target;
+                    fixes += (runLen - 1);
+                    i = j;
+                    lastWasCollapsed = true;
+                    continue;
+                }
+            } else if (!collapseDuplicates && i + 1 < len) {
                 byte b1 = payload[i + 1];
                 if ((b0 == CR && b1 == LF) || (b0 == LF && b1 == CR)) {
                     if (i == 0) {
@@ -675,6 +729,276 @@ public final class MidiFixer {
                 | ((long) (data[offset + 1] & 0xFF) << 8)
                 | ((long) (data[offset + 2] & 0xFF) << 16)
                 | ((long) (data[offset + 3] & 0xFF) << 24);
+    }
+
+    public static final class PreviewData {
+        public final Result fixResult;
+        public final String beforeText;
+        public final String afterText;
+        public final String beforeMarkers;
+        public final String afterMarkers;
+        public final int beforeLines;
+        public final int afterLines;
+        public final int eventCount;
+
+        public PreviewData(Result fixResult, String beforeText, String afterText,
+                           String beforeMarkers, String afterMarkers,
+                           int beforeLines, int afterLines, int eventCount) {
+            this.fixResult = fixResult;
+            this.beforeText = beforeText;
+            this.afterText = afterText;
+            this.beforeMarkers = beforeMarkers;
+            this.afterMarkers = afterMarkers;
+            this.beforeLines = beforeLines;
+            this.afterLines = afterLines;
+            this.eventCount = eventCount;
+        }
+    }
+
+    private static final Charset MIDI_TEXT_CHARSET = resolveMidiCharset();
+
+    private static Charset resolveMidiCharset() {
+        try {
+            return Charset.forName("windows-1252");
+        } catch (Exception e) {
+            return StandardCharsets.ISO_8859_1;
+        }
+    }
+
+    public static PreviewData buildPreview(byte[] data, Options options) {
+        Result res = fixBytes(data, options);
+        if (!res.validMidi) {
+            return new PreviewData(res, "", "", "", "", 0, 0, 0);
+        }
+        List<TimedTextEvent> beforeEvents = extractTimedTextEvents(data, options);
+        String beforeText = renderTimedEvents(beforeEvents, false);
+        String beforeMarkers = renderTimedEvents(beforeEvents, true);
+
+        String afterText;
+        String afterMarkers;
+        if (res.modified()) {
+            List<TimedTextEvent> afterEvents = extractTimedTextEvents(res.outputBytes, options);
+            afterText = renderTimedEvents(afterEvents, false);
+            afterMarkers = renderTimedEvents(afterEvents, true);
+        } else {
+            afterText = beforeText;
+            afterMarkers = beforeMarkers;
+        }
+
+        return new PreviewData(res, beforeText, afterText, beforeMarkers, afterMarkers,
+                countLines(beforeText), countLines(afterText), beforeEvents.size());
+    }
+
+    private static final class TimedTextEvent {
+        final long tick;
+        final int trackIndex;
+        final int seq;
+        final byte[] payload;
+
+        TimedTextEvent(long tick, int trackIndex, int seq, byte[] payload) {
+            this.tick = tick;
+            this.trackIndex = trackIndex;
+            this.seq = seq;
+            this.payload = payload;
+        }
+    }
+
+    private static List<TimedTextEvent> extractTimedTextEvents(byte[] data, Options options) {
+        byte[] smf = unwrapSmfForPreview(data);
+        List<TimedTextEvent> out = new ArrayList<TimedTextEvent>();
+        if (smf == null || smf.length < 14 || !matchesAscii(smf, 0, "MThd")) {
+            return out;
+        }
+        long headerLen = readUInt32BE(smf, 4);
+        if (headerLen < 6 || 8L + headerLen > smf.length) {
+            return out;
+        }
+
+        int smfFormat = ((smf[8] & 0xFF) << 8) | (smf[9] & 0xFF);
+        int pos = (int) (8L + headerLen);
+        int trackIndex = 0;
+        int seq = 0;
+
+        while (pos + 8 <= smf.length) {
+            boolean isMTrk = matchesAscii(smf, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(smf, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > smf.length) {
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            if (isMTrk) {
+                seq = collectTrackTextEvents(smf, payloadStart, payloadStart + chunkLen,
+                        trackIndex, seq, options, out);
+                trackIndex++;
+            }
+            pos = payloadStart + chunkLen;
+        }
+
+        if (smfFormat != 2) {
+            Collections.sort(out, new Comparator<TimedTextEvent>() {
+                @Override
+                public int compare(TimedTextEvent a, TimedTextEvent b) {
+                    if (a.tick != b.tick) {
+                        return a.tick < b.tick ? -1 : 1;
+                    }
+                    if (a.trackIndex != b.trackIndex) {
+                        return a.trackIndex < b.trackIndex ? -1 : 1;
+                    }
+                    return Integer.compare(a.seq, b.seq);
+                }
+            });
+        }
+        return out;
+    }
+
+    private static byte[] unwrapSmfForPreview(byte[] data) {
+        if (data == null || data.length < 14) {
+            return null;
+        }
+        if (matchesAscii(data, 0, "MThd")) {
+            return data;
+        }
+        if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
+            long riffSize = readUInt32LE(data, 4);
+            int riffEnd = (int) Math.min(data.length, 8L + riffSize);
+            int pos = 12;
+            while (pos + 8 <= riffEnd) {
+                boolean isData = matchesAscii(data, pos, "data");
+                long chunkLenLong = readUInt32LE(data, pos + 4);
+                if (chunkLenLong < 0 || pos + 8L + chunkLenLong > riffEnd) {
+                    break;
+                }
+                int chunkLen = (int) chunkLenLong;
+                int payloadStart = pos + 8;
+                if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
+                    return Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
+                }
+                int pad = (chunkLen & 1) == 1 && (payloadStart + chunkLen < riffEnd) ? 1 : 0;
+                pos = payloadStart + chunkLen + pad;
+            }
+        }
+        return null;
+    }
+
+    private static int collectTrackTextEvents(byte[] data, int start, int end,
+                                              int trackIndex, int seq, Options options,
+                                              List<TimedTextEvent> out) {
+        int pos = start;
+        int runningStatus = 0;
+        long tick = 0;
+
+        while (pos < end) {
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                break;
+            }
+            tick += delta.value;
+            pos = delta.nextPos;
+            if (pos >= end) {
+                break;
+            }
+
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    break;
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                int payloadStart = lenRes.nextPos;
+                int nextPos = payloadStart + (int) lenRes.value;
+                boolean isTarget = (metaType == META_LYRIC && options.fixLyric)
+                        || (metaType == META_TEXT && options.fixText);
+                if (isTarget) {
+                    out.add(new TimedTextEvent(tick, trackIndex, seq++,
+                            Arrays.copyOfRange(data, payloadStart, nextPos)));
+                }
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                pos = lenRes.nextPos + (int) lenRes.value;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    break;
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                if (pos + dataBytes > end) {
+                    break;
+                }
+                pos += dataBytes;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            }
+        }
+        return seq;
+    }
+
+    /**
+     * Renders text events the way karaoke/MIDI players affected by the CRLF bug display them:
+     * both 0x0D (CR) and 0x0A (LF) advance to a new line, so a paired 0D 0A visibly creates
+     * an extra blank line.
+     */
+    private static String renderTimedEvents(List<TimedTextEvent> events, boolean showMarkers) {
+        StringBuilder sb = new StringBuilder();
+        ByteArrayOutputStream chunk = new ByteArrayOutputStream();
+        for (TimedTextEvent ev : events) {
+            byte[] payload = ev.payload;
+            for (int i = 0; i < payload.length; i++) {
+                byte b = payload[i];
+                if (b == CR || b == LF) {
+                    if (chunk.size() > 0) {
+                        sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
+                        chunk.reset();
+                    }
+                    if (showMarkers) {
+                        sb.append(b == CR ? "[0D]" : "[0A]");
+                    }
+                    sb.append('\n');
+                } else if (b != 0x00) {
+                    chunk.write(b);
+                }
+            }
+            if (chunk.size() > 0) {
+                sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
+                chunk.reset();
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int countLines(String text) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        int lines = 1;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        return lines;
     }
 
     private static void writeUInt32LE(ByteArrayOutputStream out, long v) {

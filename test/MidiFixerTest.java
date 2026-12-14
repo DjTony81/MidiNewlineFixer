@@ -29,6 +29,8 @@ public class MidiFixerTest {
         testRiffMidiContainerAndPadding();
         testCliDryRunBackupAndOutDir();
         testCliMissingValueAndOutputCollision();
+        testBuildPreviewBeforeAndAfter();
+        testCollapseDuplicateCrAndLf();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -118,10 +120,12 @@ public class MidiFixerTest {
         );
         byte[] smf = buildSmf(track);
 
-        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        MidiFixer.Options noDup = new MidiFixer.Options();
+        noDup.collapseDuplicates = false;
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, noDup);
         assertTrue(res.validMidi, "validMidi");
-        assertEquals(2, res.lyricFixes, "2 cross-event lyric fixes");
-        assertEquals(2, res.crossEventFixes, "2 cross-event fixes");
+        assertEquals(2, res.lyricFixes, "2 cross-event lyric fixes (noDup)");
+        assertEquals(2, res.crossEventFixes, "2 cross-event fixes (noDup)");
 
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
         Track t = seq.getTracks()[0];
@@ -134,6 +138,16 @@ public class MidiFixerTest {
         assertEquals(340L, t.get(3).getTick(), "lyric 2 tick preserved");
         assertEquals("\rMondo", metaText(t.get(3)), "lyric 2 text");
         assertEquals(350L, t.get(4).getTick(), "eot tick preserved");
+
+        // With collapseDuplicates=true (default), all 4 consecutive newlines (\r, \n, \n, \r) reduce to 1 CR
+        MidiFixer.Result resDup = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertEquals(3, resDup.lyricFixes, "3 cross-event lyric fixes (default)");
+        Sequence seqDup = MidiSystem.getSequence(new ByteArrayInputStream(resDup.outputBytes));
+        Track tDup = seqDup.getTracks()[0];
+        assertEquals("Ciao\r", metaText(tDup.get(0)), "dup lyric 0");
+        assertEquals("Mondo", metaText(tDup.get(3)), "dup lyric 2 stripped leading CR");
+        assertEquals(340L, tDup.get(3).getTick(), "dup lyric 2 tick preserved");
+        assertEquals(350L, tDup.get(4).getTick(), "dup eot tick preserved");
 
         // Verify disabling cross-event leaves it untouched
         MidiFixer.Options noCross = new MidiFixer.Options();
@@ -154,13 +168,24 @@ public class MidiFixerTest {
                 endOfTrack(0)
         );
         byte[] smf = buildSmf(track);
-        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
-        assertEquals(1, res.lyricFixes, "only 1 fix");
+        MidiFixer.Options noDup = new MidiFixer.Options();
+        noDup.collapseDuplicates = false;
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, noDup);
+        assertEquals(1, res.lyricFixes, "only 1 fix when collapseDuplicates=false");
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
         Track t = seq.getTracks()[0];
         assertEquals("A\r", metaText(t.get(0)), "ev 0");
         assertEquals("\nB", metaText(t.get(1)), "ev 1 keeps its LF");
         assertEquals(20L, t.get(1).getTick(), "ev 1 tick");
+
+        // With collapseDuplicates=true (default), all 3 consecutive newlines collapse to one CR
+        MidiFixer.Result resDup = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertEquals(2, resDup.lyricFixes, "2 fixes when collapseDuplicates=true");
+        Sequence seqDup = MidiSystem.getSequence(new ByteArrayInputStream(resDup.outputBytes));
+        Track tDup = seqDup.getTracks()[0];
+        assertEquals("A\r", metaText(tDup.get(0)), "dup ev 0");
+        assertEquals("B", metaText(tDup.get(1)), "dup ev 1 stripped leading LF");
+        assertEquals(20L, tDup.get(1).getTick(), "dup ev 1 tick");
         passed++;
     }
 
@@ -311,7 +336,9 @@ public class MidiFixerTest {
                 endOfTrack(0)
         );
         byte[] smf = buildSmf(track);
-        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        MidiFixer.Options noDup = new MidiFixer.Options();
+        noDup.collapseDuplicates = false;
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, noDup);
         assertEquals(1, res.lyricFixes, "only intra-event fix");
         assertEquals(0, res.crossEventFixes, "no cross-event fix");
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
@@ -348,6 +375,71 @@ public class MidiFixerTest {
             deleteTree(tmpB);
             deleteTree(outDir);
         }
+        passed++;
+    }
+
+    private static void testBuildPreviewBeforeAndAfter() {
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Nel blu\r\ndipinto di blu\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "\nfelice di stare lass\u00f9".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        MidiFixer.PreviewData p = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertTrue(p.fixResult.validMidi, "preview validMidi");
+        assertEquals(2, p.fixResult.lyricFixes, "preview lyricFixes");
+        assertEquals(1, p.fixResult.crossEventFixes, "preview crossEventFixes");
+        // Before: 0D 0A -> two \n (blank line), plus cross-event 0D + 0A -> two \n (blank line)
+        assertEquals("Nel blu\n\ndipinto di blu\n\nfelice di stare lass\u00f9", p.beforeText, "beforeText");
+        assertEquals(5, p.beforeLines, "beforeLines");
+        // After: each pair collapsed to one CR -> single \n
+        assertEquals("Nel blu\ndipinto di blu\nfelice di stare lass\u00f9", p.afterText, "afterText");
+        assertEquals(3, p.afterLines, "afterLines");
+        assertEquals("Nel blu[0D]\n[0A]\ndipinto di blu[0D]\n[0A]\nfelice di stare lass\u00f9",
+                p.beforeMarkers, "beforeMarkers");
+        assertEquals("Nel blu[0D]\ndipinto di blu[0D]\nfelice di stare lass\u00f9",
+                p.afterMarkers, "afterMarkers");
+        passed++;
+    }
+
+    private static void testCollapseDuplicateCrAndLf() throws Exception {
+        // Intra-event 0D 0D, 0A 0A, 0D 0A 0D 0A + cross-event 0D + 0D and 0A + 0A
+        byte[] track = buildTrack(
+                metaEvent(0, 0x05, "Riga1\r\rRiga2\n\nRiga3\r\n\r\nRiga4\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\rRiga5\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\nRiga6".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertTrue(res.validMidi, "validMidi");
+        // Intra: \r\r (1) + \n\n (1) + \r\n\r\n (3) = 5; Cross: \r+\r (1) + \n+\n (1) = 2 -> total 7
+        assertEquals(7, res.lyricFixes, "7 total lyric fixes");
+        assertEquals(2, res.crossEventFixes, "2 cross-event fixes");
+
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        Track t = seq.getTracks()[0];
+        assertEquals("Riga1\rRiga2\rRiga3\rRiga4\r", metaText(t.get(0)), "ev 0");
+        assertEquals("Riga5\r", metaText(t.get(1)), "ev 1 (LF+LF -> CR)");
+        assertEquals("Riga6", metaText(t.get(2)), "ev 2");
+
+        // Second pass must report 0 fixes
+        assertEquals(0, MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options()).totalFixes(),
+                "idempotent second pass");
+
+        // Intervening Text event must prevent cross-event merging between surrounding Lyric events
+        byte[] interleaved = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Riga1\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "Riga2".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\rRiga3".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result interRes = MidiFixer.fixBytes(interleaved, new MidiFixer.Options());
+        assertEquals(0, interRes.totalFixes(), "intervening Text breaks cross-event Lyric pairing");
+        MidiFixer.PreviewData interPrev = MidiFixer.buildPreview(interleaved, new MidiFixer.Options());
+        assertEquals("Riga1\nRiga2\nRiga3", interPrev.afterText, "interleaved preview preserves line break");
         passed++;
     }
 

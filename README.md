@@ -4,7 +4,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 
 ## Cosa fa
 
-- Riduce le coppie `0D 0A` (CRLF) e `0A 0D` (LFCR) a un singolo `0D` (CR, default) oppure `0A` (LF).
+- Riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D` (CR, default) oppure `0A` (LF).
 - Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
 - Lascia intatti i singoli `0D` o `0A`, il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
 - Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
@@ -15,7 +15,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 ```bash
 java -jar MidiNewlineFixer.jar
 ```
-Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
+Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), finestra **Anteprima testo** (confronto affiancato Prima/Dopo con marcatori `[0D]`/`[0A]` opzionali), backup `.bak`, cartella di output separata e filtro estensioni personalizzabile.
 
 ### Riga di comando (CLI)
 ```bash
