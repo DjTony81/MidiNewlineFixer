@@ -764,6 +764,7 @@ public final class MidiFixer {
             return out;
         }
 
+        int smfFormat = ((smf[8] & 0xFF) << 8) | (smf[9] & 0xFF);
         int pos = (int) (8L + headerLen);
         int trackIndex = 0;
         int seq = 0;
@@ -784,18 +785,20 @@ public final class MidiFixer {
             pos = payloadStart + chunkLen;
         }
 
-        Collections.sort(out, new Comparator<TimedTextEvent>() {
-            @Override
-            public int compare(TimedTextEvent a, TimedTextEvent b) {
-                if (a.tick != b.tick) {
-                    return a.tick < b.tick ? -1 : 1;
+        if (smfFormat != 2) {
+            Collections.sort(out, new Comparator<TimedTextEvent>() {
+                @Override
+                public int compare(TimedTextEvent a, TimedTextEvent b) {
+                    if (a.tick != b.tick) {
+                        return a.tick < b.tick ? -1 : 1;
+                    }
+                    if (a.trackIndex != b.trackIndex) {
+                        return a.trackIndex < b.trackIndex ? -1 : 1;
+                    }
+                    return Integer.compare(a.seq, b.seq);
                 }
-                if (a.trackIndex != b.trackIndex) {
-                    return a.trackIndex < b.trackIndex ? -1 : 1;
-                }
-                return Integer.compare(a.seq, b.seq);
-            }
-        });
+            });
+        }
         return out;
     }
 
