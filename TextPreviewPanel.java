@@ -84,6 +84,7 @@ public class TextPreviewPanel extends JPanel {
         final int trackIndex;
         final long tick;
         final int metaType;
+        final int anchorEventIndex;
         final boolean isInserted;
         int start;
         int end;
@@ -94,24 +95,26 @@ public class TextPreviewPanel extends JPanel {
             this.trackIndex = event.trackIndex;
             this.tick = event.tick;
             this.metaType = event.metaType;
+            this.anchorEventIndex = event.eventIndex;
             this.isInserted = false;
             this.start = start;
             this.end = end;
         }
 
-        private EventSpan(int trackIndex, long tick, int metaType, int start, int end) {
+        private EventSpan(int trackIndex, long tick, int metaType, int anchorEventIndex, int start, int end) {
             this.event = null;
             this.originalText = null;
             this.trackIndex = trackIndex;
             this.tick = tick;
             this.metaType = metaType;
+            this.anchorEventIndex = anchorEventIndex;
             this.isInserted = true;
             this.start = start;
             this.end = end;
         }
 
-        static EventSpan inserted(int trackIndex, long tick, int metaType, int start, int end) {
-            return new EventSpan(trackIndex, tick, metaType, start, end);
+        static EventSpan inserted(int trackIndex, long tick, int metaType, int anchorEventIndex, int start, int end) {
+            return new EventSpan(trackIndex, tick, metaType, anchorEventIndex, start, end);
         }
     }
 
@@ -630,7 +633,8 @@ public class TextPreviewPanel extends JPanel {
                 }
             }
             long midTick = (nextTick > cur.tick) ? (cur.tick + (nextTick - cur.tick) / 2L) : cur.tick;
-            EventSpan right = EventSpan.inserted(cur.trackIndex, midTick, cur.metaType, caret, cur.end);
+            EventSpan right = EventSpan.inserted(
+                    cur.trackIndex, midTick, cur.metaType, cur.anchorEventIndex, caret, cur.end);
             cur.end = caret;
             eventSpans.add(idx + 1, right);
             lastRemovedOffset = -1;
@@ -713,7 +717,7 @@ public class TextPreviewPanel extends JPanel {
                 if (span.isInserted) {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     insertedEvents.add(new MidiFixer.InsertedEvent(
-                            span.trackIndex, span.tick, span.metaType, encoded, insertOrder++));
+                            span.trackIndex, span.tick, span.metaType, encoded, insertOrder++, span.anchorEventIndex));
                 } else if (!seg.equals(span.originalText)) {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     overrides.put(Long.valueOf(span.event.key()), encoded);

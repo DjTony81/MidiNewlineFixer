@@ -623,6 +623,25 @@ public class MidiFixerTest {
         assertEquals(100L, t.get(4).getTick(), "merged event tick");
         assertEquals(" di blu", metaText(t.get(4)), "merged event text");
         assertEquals(200L, t.get(5).getTick(), "eot tick preserved after merge");
+
+        // Same-tick split: "abcd" then "ef" both at tick 0 -> splitting "abcd" must produce "ab", "cd", "ef"
+        byte[] sameTick = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "abcd".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "ef".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData stPrev = MidiFixer.buildPreview(sameTick, new MidiFixer.Options());
+        java.util.Map<Long, byte[]> stOv = new java.util.LinkedHashMap<Long, byte[]>();
+        stOv.put(Long.valueOf(stPrev.afterEvents.get(0).key()), MidiFixer.encodeEditedText("ab"));
+        java.util.List<MidiFixer.InsertedEvent> stIns = new java.util.ArrayList<MidiFixer.InsertedEvent>();
+        stIns.add(new MidiFixer.InsertedEvent(0, 0L, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("cd"),
+                0, stPrev.afterEvents.get(0).eventIndex));
+        byte[] stEdited = MidiFixer.applyEditedEvents(stPrev.baseAfterBytes, stOv, null, stIns);
+        Sequence stSeq = MidiSystem.getSequence(new ByteArrayInputStream(stEdited));
+        Track stTrack = stSeq.getTracks()[0];
+        assertEquals("ab", metaText(stTrack.get(0)), "same-tick ev0");
+        assertEquals("cd", metaText(stTrack.get(1)), "same-tick split stays before next same-tick lyric");
+        assertEquals("ef", metaText(stTrack.get(2)), "same-tick ev1");
         passed++;
     }
 

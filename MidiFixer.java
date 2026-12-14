@@ -938,13 +938,19 @@ public final class MidiFixer {
         public final int metaType;
         public final byte[] payload;
         public final int order;
+        public final int afterEventIndex; // >= 0 to anchor right after a specific original event at the same tick
 
         public InsertedEvent(int trackIndex, long tick, int metaType, byte[] payload, int order) {
+            this(trackIndex, tick, metaType, payload, order, -1);
+        }
+
+        public InsertedEvent(int trackIndex, long tick, int metaType, byte[] payload, int order, int afterEventIndex) {
             this.trackIndex = trackIndex;
             this.tick = Math.max(0L, tick);
             this.metaType = metaType;
             this.payload = payload != null ? payload : new byte[0];
             this.order = order;
+            this.afterEventIndex = afterEventIndex;
         }
     }
 
@@ -1074,6 +1080,8 @@ public final class MidiFixer {
         byte[] payload;
         boolean isEndOfTrack;
         int impliedStatus; // non-zero if rawBody starts with a running-status data byte (< 0x80)
+        int origEventIndex = -1;
+        int insertedAnchorIndex = -1;
         boolean removed;
     }
 
@@ -1122,6 +1130,7 @@ public final class MidiFixer {
 
             EditTrackEvent ev = new EditTrackEvent();
             ev.tick = absTick;
+            ev.origEventIndex = eventIndex;
 
             if (b == 0xFF) {
                 if (pos + 2 >= end) {
@@ -1221,17 +1230,35 @@ public final class MidiFixer {
                 newEv.isMetaEdit = true;
                 newEv.metaType = ie.metaType;
                 newEv.payload = ie.payload;
+                newEv.insertedAnchorIndex = ie.afterEventIndex;
 
-                int insertAt = events.size();
-                for (int i = 0; i < events.size(); i++) {
-                    EditTrackEvent cur = events.get(i);
-                    if (cur.isEndOfTrack) {
-                        insertAt = i;
-                        break;
+                int insertAt = -1;
+                if (ie.afterEventIndex >= 0) {
+                    for (int i = 0; i < events.size(); i++) {
+                        EditTrackEvent cur = events.get(i);
+                        if (cur.origEventIndex == ie.afterEventIndex && cur.tick == clampedTick) {
+                            insertAt = i + 1;
+                            while (insertAt < events.size()
+                                    && events.get(insertAt).insertedAnchorIndex == ie.afterEventIndex
+                                    && events.get(insertAt).tick == clampedTick) {
+                                insertAt++;
+                            }
+                            break;
+                        }
                     }
-                    if (cur.tick > clampedTick) {
-                        insertAt = i;
-                        break;
+                }
+                if (insertAt < 0) {
+                    insertAt = events.size();
+                    for (int i = 0; i < events.size(); i++) {
+                        EditTrackEvent cur = events.get(i);
+                        if (cur.isEndOfTrack) {
+                            insertAt = i;
+                            break;
+                        }
+                        if (cur.tick > clampedTick) {
+                            insertAt = i;
+                            break;
+                        }
                     }
                 }
                 events.add(insertAt, newEv);
