@@ -266,6 +266,9 @@ public class MidiNewlineFixer extends JFrame {
             }
         });
         btnClear.addActionListener(e -> {
+            if (!confirmDiscardPreviewEdits()) {
+                return;
+            }
             tableModel.setRowCount(0);
             rowEntries.clear();
             previewedEntry = null;
@@ -296,7 +299,14 @@ public class MidiNewlineFixer extends JFrame {
 
         java.awt.event.ActionListener refreshPreviewListener = e -> {
             if (!busy && previewedEntry != null) {
-                updatePreview(previewedEntry);
+                if (!confirmDiscardPreviewEdits()) {
+                    if (e.getSource() instanceof JCheckBox) {
+                        JCheckBox cb = (JCheckBox) e.getSource();
+                        cb.setSelected(!cb.isSelected());
+                    }
+                    return;
+                }
+                updatePreview(previewedEntry, true);
             }
         };
         chkLyric.addActionListener(refreshPreviewListener);
@@ -418,6 +428,9 @@ public class MidiNewlineFixer extends JFrame {
 
         final MidiFixer.Options options = buildCurrentOptions(dryRun);
 
+        if (!confirmDiscardPreviewEdits()) {
+            return;
+        }
         tableModel.setRowCount(0);
         rowEntries.clear();
         previewedEntry = null;
@@ -573,7 +586,7 @@ public class MidiNewlineFixer extends JFrame {
             MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, chkBackup.isSelected());
             Path savedTarget = (outPath != null) ? outPath : file;
             statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
-            updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir));
+            updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir), true);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this,
                     "Errore durante il salvataggio: " + ex.getMessage(),
@@ -591,11 +604,31 @@ public class MidiNewlineFixer extends JFrame {
         }
     }
 
+    private boolean confirmDiscardPreviewEdits() {
+        if (!previewPanel.hasUnsavedEdits()) {
+            return true;
+        }
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                "Ci sono modifiche non salvate nel pannello Dopo.\nVuoi scartarle?",
+                APP_TITLE,
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
+        return choice == JOptionPane.YES_OPTION;
+    }
+
     private void updatePreview(Path file) {
-        updatePreview(new CommandLine.FileEntry(file, null));
+        updatePreview(new CommandLine.FileEntry(file, null), false);
     }
 
     private void updatePreview(CommandLine.FileEntry entry) {
+        updatePreview(entry, false);
+    }
+
+    private void updatePreview(CommandLine.FileEntry entry, boolean force) {
+        if (!force && !confirmDiscardPreviewEdits()) {
+            return;
+        }
         Path file = entry.inputFile;
         previewedEntry = entry;
         if (!chkLyric.isSelected() && !chkText.isSelected()) {
