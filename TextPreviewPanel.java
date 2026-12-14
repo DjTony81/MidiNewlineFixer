@@ -22,8 +22,10 @@ import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.text.AbstractDocument;
+import javax.swing.text.AttributeSet;
 import javax.swing.text.BadLocationException;
-import javax.swing.text.Position;
+import javax.swing.text.DocumentFilter;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
@@ -64,14 +66,20 @@ public class TextPreviewPanel extends JPanel {
     private boolean updatingDocument = false;
     private boolean highlightPending = false;
     private boolean dirty = false;
+    private int lastRemovedOffset = -1;
+    private int lastRemovedSpan = -1;
 
     private static final class EventSpan {
         final MidiFixer.PreviewEvent event;
-        final Position endPos;
+        final String originalText;
+        int start;
+        int end;
 
-        EventSpan(MidiFixer.PreviewEvent event, Position endPos) {
+        EventSpan(MidiFixer.PreviewEvent event, String originalText, int start, int end) {
             this.event = event;
-            this.endPos = endPos;
+            this.originalText = originalText;
+            this.start = start;
+            this.end = end;
         }
     }
 
@@ -108,6 +116,53 @@ public class TextPreviewPanel extends JPanel {
         afterPane.setBackground(Color.WHITE);
         afterPane.setForeground(new Color(25, 25, 25));
         afterPane.setToolTipText("Testo corretto modificabile (la prima lettera di ogni evento Lyric/Text e' in rosso)");
+
+        ((AbstractDocument) afterPane.getStyledDocument()).setDocumentFilter(new DocumentFilter() {
+            @Override
+            public void insertString(FilterBypass fb, int offset, String text, AttributeSet attr)
+                    throws BadLocationException {
+                super.insertString(fb, offset, text, attr);
+                if (!updatingDocument && text != null && !text.isEmpty()) {
+                    int hint = (offset == lastRemovedOffset) ? lastRemovedSpan : -1;
+                    lastRemovedOffset = -1;
+                    lastRemovedSpan = -1;
+                    adjustSpansForInsert(offset, text.length(), hint);
+                }
+            }
+
+            @Override
+            public void remove(FilterBypass fb, int offset, int length) throws BadLocationException {
+                int removedSpan = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                super.remove(fb, offset, length);
+                if (!updatingDocument && length > 0) {
+                    adjustSpansForRemove(offset, length);
+                    lastRemovedOffset = offset;
+                    lastRemovedSpan = removedSpan;
+                }
+            }
+
+            @Override
+            public void replace(FilterBypass fb, int offset, int length, String text, AttributeSet attrs)
+                    throws BadLocationException {
+                int targetIdx = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                super.replace(fb, offset, length, text, attrs);
+                if (!updatingDocument) {
+                    if (length > 0) {
+                        adjustSpansForRemove(offset, length);
+                    }
+                    if (text != null && !text.isEmpty()) {
+                        int hint = (targetIdx >= 0) ? targetIdx
+                                : (offset == lastRemovedOffset ? lastRemovedSpan : -1);
+                        lastRemovedOffset = -1;
+                        lastRemovedSpan = -1;
+                        adjustSpansForInsert(offset, text.length(), hint);
+                    } else if (length > 0) {
+                        lastRemovedOffset = offset;
+                        lastRemovedSpan = targetIdx;
+                    }
+                }
+            }
+        });
 
         afterPane.getDocument().addDocumentListener(new DocumentListener() {
             @Override
@@ -280,6 +335,8 @@ public class TextPreviewPanel extends JPanel {
         updatingDocument = true;
         try {
             eventSpans.clear();
+            lastRemovedOffset = -1;
+            lastRemovedSpan = -1;
             StyledDocument doc = afterPane.getStyledDocument();
             doc.remove(0, doc.getLength());
 
@@ -290,24 +347,17 @@ public class TextPreviewPanel extends JPanel {
                 afterPane.setEditable(false);
             } else {
                 beforeArea.setText(beforeStr);
-                List<MidiFixer.PreviewEvent> visibleEvents = new ArrayList<MidiFixer.PreviewEvent>();
-                int[] endOffsets = new int[currentPreview.afterEvents.size()];
-                int visCount = 0;
                 for (MidiFixer.PreviewEvent ev : currentPreview.afterEvents) {
                     if (!showChords && ev.chord) {
                         continue;
                     }
                     String seg = MidiFixer.renderEventPayload(ev.payload, markers);
+                    int start = doc.getLength();
                     if (!seg.isEmpty()) {
-                        doc.insertString(doc.getLength(), seg, normalAttr);
+                        doc.insertString(start, seg, normalAttr);
                     }
-                    visibleEvents.add(ev);
-                    endOffsets[visCount++] = doc.getLength();
-                }
-                // Create Positions AFTER all insertions so earlier boundaries do not shift forward
-                for (int i = 0; i < visCount; i++) {
-                    Position endPos = doc.createPosition(endOffsets[i]);
-                    eventSpans.add(new EventSpan(visibleEvents.get(i), endPos));
+                    int end = doc.getLength();
+                    eventSpans.add(new EventSpan(ev, seg, start, end));
                 }
                 applyFirstLetterHighlights();
                 afterPane.setEditable(!markers && !eventSpans.isEmpty());
@@ -368,10 +418,9 @@ public class TextPreviewPanel extends JPanel {
 
         int count = eventSpans.size();
         for (int i = 0; i < count; i++) {
-            int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
-            int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
-            if (s < 0) s = 0;
-            if (e > docLen) e = docLen;
+            EventSpan span = eventSpans.get(i);
+            int s = Math.max(0, Math.min(span.start, docLen));
+            int e = Math.max(s, Math.min(span.end, docLen));
             if (s >= e) {
                 continue;
             }
@@ -379,6 +428,70 @@ public class TextPreviewPanel extends JPanel {
             if (mark >= 0) {
                 doc.setCharacterAttributes(mark, 1, firstLetterAttr, true);
             }
+        }
+    }
+
+    private int findSpanForReplace(int offset) {
+        int count = eventSpans.size();
+        for (int i = 0; i < count; i++) {
+            EventSpan span = eventSpans.get(i);
+            if (offset >= span.start && offset < span.end) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void adjustSpansForRemove(int offset, int length) {
+        int rStart = offset;
+        int rEnd = offset + length;
+        for (int i = 0; i < eventSpans.size(); i++) {
+            EventSpan span = eventSpans.get(i);
+            if (span.start >= rEnd) {
+                span.start -= length;
+                span.end -= length;
+            } else if (span.end > rStart) {
+                int overlap = Math.min(span.end, rEnd) - Math.max(span.start, rStart);
+                if (span.start > rStart) {
+                    span.start = rStart;
+                }
+                span.end -= overlap;
+                if (span.end < span.start) {
+                    span.end = span.start;
+                }
+            }
+        }
+    }
+
+    private void adjustSpansForInsert(int offset, int insLen, int explicitTarget) {
+        int count = eventSpans.size();
+        if (count == 0) {
+            return;
+        }
+        int target = explicitTarget;
+        if (target < 0 || target >= count) {
+            if (offset <= 0) {
+                target = 0;
+            } else {
+                target = count - 1;
+                for (int i = 0; i < count; i++) {
+                    EventSpan span = eventSpans.get(i);
+                    if (offset > span.start && offset <= span.end) {
+                        target = i;
+                        break;
+                    }
+                    if (offset <= span.start) {
+                        target = (i > 0) ? (i - 1) : 0;
+                        break;
+                    }
+                }
+            }
+        }
+        eventSpans.get(target).end += insLen;
+        for (int i = target + 1; i < count; i++) {
+            EventSpan span = eventSpans.get(i);
+            span.start += insLen;
+            span.end += insLen;
         }
     }
 
@@ -417,13 +530,14 @@ public class TextPreviewPanel extends JPanel {
         int count = eventSpans.size();
         try {
             for (int i = 0; i < count; i++) {
-                int s = (i == 0) ? 0 : eventSpans.get(i - 1).endPos.getOffset();
-                int e = (i == count - 1) ? docLen : eventSpans.get(i).endPos.getOffset();
-                if (s < 0) s = 0;
-                if (e > docLen) e = docLen;
+                EventSpan span = eventSpans.get(i);
+                int s = Math.max(0, Math.min(span.start, docLen));
+                int e = Math.max(s, Math.min(span.end, docLen));
                 String seg = (s < e) ? fullText.substring(s, e) : "";
-                byte[] encoded = MidiFixer.encodeEditedText(seg);
-                overrides.put(Long.valueOf(eventSpans.get(i).event.key()), encoded);
+                if (!seg.equals(span.originalText)) {
+                    byte[] encoded = MidiFixer.encodeEditedText(seg);
+                    overrides.put(Long.valueOf(span.event.key()), encoded);
+                }
             }
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this,
