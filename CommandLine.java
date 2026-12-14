@@ -176,20 +176,6 @@ public final class CommandLine {
                 options.fixCrossEvent = false;
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
                 quiet = true;
-            } else if (arg.equals("-target") || arg.equals("--target")) {
-                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
-                    System.err.println("Errore: manca il valore per " + arg + " (atteso: cr|lf|0d|0a)");
-                    return 2;
-                }
-                String v = args[++i].trim().toLowerCase(Locale.ROOT);
-                if (v.equals("cr") || v.equals("0d") || v.equals("0x0d")) {
-                    options.targetByte = MidiFixer.CR;
-                } else if (v.equals("lf") || v.equals("0a") || v.equals("0x0a")) {
-                    options.targetByte = MidiFixer.LF;
-                } else {
-                    System.err.println("Errore: valore -target non valido: " + v + " (usa cr/0d oppure lf/0a)");
-                    return 2;
-                }
             } else if (arg.equals("-ext") || arg.equals("--ext")) {
                 if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg);
@@ -304,7 +290,6 @@ public final class CommandLine {
         System.out.println("  java -jar MidiNewlineFixer.jar [opzioni] <file|dir>... Esegue da riga di comando");
         System.out.println();
         System.out.println("Opzioni:");
-        System.out.println("  -target <cr|lf>    Byte finale al posto di 0D 0A / 0A 0D (default: cr = 0D)");
         System.out.println("  -ext <lista>       Estensioni da elaborare nelle cartelle (default: mid,midi,kar,rmi; * = tutte)");
         System.out.println("  -no-recursive      Non scendere nelle sottocartelle");
         System.out.println("  -no-lyric          Non modificare i meta-eventi Lyric (FF 05)");

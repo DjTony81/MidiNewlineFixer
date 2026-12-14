@@ -32,6 +32,8 @@ public class MidiFixerTest {
         testBuildPreviewBeforeAndAfter();
         testCollapseDuplicateCrAndLf();
         testStripLeadingNewlines();
+        testHideChordsByDefault();
+        testApplyEditedEventsPreservesTimingAndChords();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -78,16 +80,25 @@ public class MidiFixerTest {
         passed++;
     }
 
-    private static void testStandaloneNewlinesUntouched() {
-        byte[] track = buildTrack(
+    private static void testStandaloneNewlinesUntouched() throws Exception {
+        // Standalone CR stays untouched; standalone LF is converted to CR by default
+        byte[] onlyCr = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Riga1\rRiga2\rRiga3".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resCr = MidiFixer.fixBytes(onlyCr, new MidiFixer.Options());
+        assertTrue(resCr.validMidi, "validMidi");
+        assertEquals(0, resCr.totalFixes(), "no fixes on standalone CR");
+        assertTrue(!resCr.modified(), "not modified");
+
+        byte[] withLf = buildSmf(buildTrack(
                 metaEvent(0, 0x05, "Riga1\rRiga2\nRiga3".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(0)
-        );
-        byte[] smf = buildSmf(track);
-        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
-        assertTrue(res.validMidi, "validMidi");
-        assertEquals(0, res.totalFixes(), "no fixes on standalone CR/LF");
-        assertTrue(!res.modified(), "not modified");
+        ));
+        MidiFixer.Result resLf = MidiFixer.fixBytes(withLf, new MidiFixer.Options());
+        assertEquals(1, resLf.totalFixes(), "standalone LF converted to CR");
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(resLf.outputBytes));
+        assertEquals("Riga1\rRiga2\rRiga3", metaText(seq.getTracks()[0].get(0)), "LF became CR");
         passed++;
     }
 
@@ -150,11 +161,12 @@ public class MidiFixerTest {
         assertEquals(340L, tDup.get(3).getTick(), "dup lyric 2 tick preserved");
         assertEquals(350L, tDup.get(4).getTick(), "dup eot tick preserved");
 
-        // Verify disabling cross-event leaves it untouched
+        // Verify disabling cross-event does 0 cross-event fixes (still converts standalone LF to CR)
         MidiFixer.Options noCross = new MidiFixer.Options();
         noCross.fixCrossEvent = false;
         MidiFixer.Result resNoCross = MidiFixer.fixBytes(smf, noCross);
-        assertEquals(0, resNoCross.totalFixes(), "noCross fixes");
+        assertEquals(0, resNoCross.crossEventFixes, "noCross crossEventFixes");
+        assertEquals(2, resNoCross.lyricFixes, "noCross standalone LF->CR");
 
         passed++;
     }
@@ -172,11 +184,12 @@ public class MidiFixerTest {
         MidiFixer.Options noDup = new MidiFixer.Options();
         noDup.collapseDuplicates = false;
         MidiFixer.Result res = MidiFixer.fixBytes(smf, noDup);
-        assertEquals(1, res.lyricFixes, "only 1 fix when collapseDuplicates=false");
+        assertEquals(1, res.crossEventFixes, "only 1 cross-event fix when collapseDuplicates=false");
+        assertEquals(2, res.lyricFixes, "1 cross-event + 1 LF->CR when collapseDuplicates=false");
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
         Track t = seq.getTracks()[0];
         assertEquals("A\r", metaText(t.get(0)), "ev 0");
-        assertEquals("\nB", metaText(t.get(1)), "ev 1 keeps its LF");
+        assertEquals("\rB", metaText(t.get(1)), "ev 1 LF converted to CR");
         assertEquals(20L, t.get(1).getTick(), "ev 1 tick");
 
         // With collapseDuplicates=true (default), all 3 consecutive newlines collapse to one CR
@@ -340,11 +353,11 @@ public class MidiFixerTest {
         MidiFixer.Options noDup = new MidiFixer.Options();
         noDup.collapseDuplicates = false;
         MidiFixer.Result res = MidiFixer.fixBytes(smf, noDup);
-        assertEquals(1, res.lyricFixes, "only intra-event fix");
+        assertEquals(2, res.lyricFixes, "LF->CR on ev 0 + CRLF->CR on ev 1");
         assertEquals(0, res.crossEventFixes, "no cross-event fix");
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
         Track t = seq.getTracks()[0];
-        assertEquals("A\n", metaText(t.get(0)), "ev 0 keeps standalone LF");
+        assertEquals("A\r", metaText(t.get(0)), "ev 0 standalone LF converted to CR");
         assertEquals("\rB", metaText(t.get(1)), "ev 1 collapsed to CR");
         passed++;
     }
@@ -495,6 +508,74 @@ public class MidiFixerTest {
         assertEquals(2, resDisabled.lyricFixes, "disabled newline-only Text does not block leading strip");
         Sequence seqDis = MidiSystem.getSequence(new ByteArrayInputStream(resDisabled.outputBytes));
         assertEquals("Nel blu", metaText(seqDis.getTracks()[0].get(1)), "lyric leading newlines stripped");
+        passed++;
+    }
+
+    private static void testHideChordsByDefault() throws Exception {
+        // Track 0: Chords track + inline bracketed chord + Text chord + normal Italian lyric words ("La", "E")
+        byte[] chordTrack = buildTrack(
+                metaEvent(0, 0x03, "Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "C".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x01, "G7".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] lyricTrack = buildTrack(
+                metaEvent(0, 0x03, "Lyrics".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "[Am7]".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "^F#m7/B".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "La ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "E ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "vita".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(chordTrack, lyricTrack);
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals(4, prev.hiddenChordCount, "4 chord events detected");
+        assertEquals("La E vita", prev.afterText, "chords hidden by default, Italian words kept");
+        String withChords = MidiFixer.renderPreviewEvents(prev.afterEvents, false, true);
+        assertTrue(withChords.contains("[Am7]") && withChords.contains("G7"), "chords shown when enabled");
+        passed++;
+    }
+
+    private static void testApplyEditedEventsPreservesTimingAndChords() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(50, 0x05, "[C]".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "Nel ".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(30, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(40, 0x05, "blu\r\ndipinto".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        java.util.Map<Long, byte[]> edits = new java.util.LinkedHashMap<Long, byte[]>();
+        for (MidiFixer.PreviewEvent ev : prev.afterEvents) {
+            if (!ev.chord) {
+                String txt = MidiFixer.renderEventPayload(ev.payload, false);
+                if (txt.equals("Nel ")) {
+                    edits.put(Long.valueOf(ev.key()), MidiFixer.encodeEditedText("Nel gran "));
+                } else {
+                    edits.put(Long.valueOf(ev.key()), MidiFixer.encodeEditedText("cielo\ndipinto"));
+                }
+            }
+        }
+        byte[] edited = MidiFixer.applyEditedEvents(prev.baseAfterBytes, edits);
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(edited));
+        Track t = seq.getTracks()[0];
+        assertEquals(50L, t.get(0).getTick(), "chord tick preserved");
+        assertEquals("[C]", metaText(t.get(0)), "hidden chord untouched");
+        assertEquals(70L, t.get(1).getTick(), "ev1 tick preserved");
+        assertEquals("Nel gran ", metaText(t.get(1)), "ev1 edited");
+        assertEquals(100L, t.get(2).getTick(), "note tick preserved");
+        assertEquals(140L, t.get(3).getTick(), "ev3 tick preserved");
+        assertEquals("cielo\rdipinto", metaText(t.get(3)), "ev3 edited with CR");
+        assertEquals(150L, t.get(4).getTick(), "eot tick preserved");
+
+        boolean rejected = false;
+        try {
+            MidiFixer.encodeEditedText("Ciao \u2603");
+        } catch (IllegalArgumentException ex) {
+            rejected = true;
+        }
+        assertTrue(rejected, "non-Windows-1252 character rejected instead of '?'");
         passed++;
     }
 
