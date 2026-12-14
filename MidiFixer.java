@@ -36,6 +36,7 @@ public final class MidiFixer {
         public boolean fixLyric = true;
         public boolean fixText = true;
         public boolean fixCrossEvent = true;
+        public boolean collapseDuplicates = true;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -45,6 +46,7 @@ public final class MidiFixer {
             o.fixLyric = this.fixLyric;
             o.fixText = this.fixText;
             o.fixCrossEvent = this.fixCrossEvent;
+            o.collapseDuplicates = this.collapseDuplicates;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -437,8 +439,8 @@ public final class MidiFixer {
                 continue;
             }
 
-            // 1. Intra-event pairs
-            IntraResult ir = collapseIntraEvent(ev.payload, target);
+            // 1. Intra-event pairs / consecutive newline runs
+            IntraResult ir = collapseIntraEvent(ev.payload, target, options.collapseDuplicates);
             if (ir.fixes > 0) {
                 ev.payload = ir.bytes;
                 ev.trailingPaired = ir.trailingPaired;
@@ -450,13 +452,17 @@ public final class MidiFixer {
             }
 
             // 2. Cross-event boundary pair with previous event of the same metaType
-            if (options.fixCrossEvent && !ir.leadingPaired) {
+            if (options.fixCrossEvent && (options.collapseDuplicates || !ir.leadingPaired)) {
                 TrackEvent prev = (ev.metaType == META_LYRIC) ? lastLyric : lastText;
-                if (prev != null && !prev.removed && !prev.trailingPaired
+                if (prev != null && !prev.removed
+                        && (options.collapseDuplicates || !prev.trailingPaired)
                         && prev.payload.length > 0 && ev.payload.length > 0) {
                     byte prevLast = prev.payload[prev.payload.length - 1];
                     byte curFirst = ev.payload[0];
-                    if ((prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR)) {
+                    boolean isMixedPair = (prevLast == CR && curFirst == LF) || (prevLast == LF && curFirst == CR);
+                    boolean isSamePair = options.collapseDuplicates
+                            && ((prevLast == CR && curFirst == CR) || (prevLast == LF && curFirst == LF));
+                    if (isMixedPair || isSamePair) {
                         if (prevLast == target) {
                             // Keep prevLast, strip curFirst
                             prev.trailingPaired = true;
@@ -464,7 +470,7 @@ public final class MidiFixer {
                             if (ev.payload.length == 0) {
                                 ev.removed = true;
                             }
-                        } else {
+                        } else if (curFirst == target) {
                             // Keep curFirst, strip prevLast
                             prev.payload = Arrays.copyOfRange(prev.payload, 0, prev.payload.length - 1);
                             if (prev.payload.length == 0) {
@@ -472,6 +478,14 @@ public final class MidiFixer {
                             }
                             if (ev.payload.length == 1) {
                                 ev.trailingPaired = true;
+                            }
+                        } else {
+                            // Both are non-target (e.g. LF + LF with target CR): replace prevLast with target, strip curFirst
+                            prev.payload[prev.payload.length - 1] = target;
+                            prev.trailingPaired = true;
+                            ev.payload = Arrays.copyOfRange(ev.payload, 1, ev.payload.length);
+                            if (ev.payload.length == 0) {
+                                ev.removed = true;
                             }
                         }
                         tr.crossEventFixes++;
@@ -560,7 +574,11 @@ public final class MidiFixer {
         }
     }
 
-    private static IntraResult collapseIntraEvent(byte[] payload, byte target) {
+    private static boolean isNewline(byte b) {
+        return b == CR || b == LF;
+    }
+
+    private static IntraResult collapseIntraEvent(byte[] payload, byte target, boolean collapseDuplicates) {
         int len = payload.length;
         if (len < 2) {
             return new IntraResult(payload, 0, false, false);
@@ -575,7 +593,28 @@ public final class MidiFixer {
         int i = 0;
         while (i < len) {
             byte b0 = payload[i];
-            if (i + 1 < len) {
+            if (collapseDuplicates && isNewline(b0)) {
+                int j = i + 1;
+                while (j < len && isNewline(payload[j])) {
+                    j++;
+                }
+                int runLen = j - i;
+                if (runLen >= 2) {
+                    if (i == 0) {
+                        firstWasCollapsed = true;
+                    }
+                    if (buf == null) {
+                        buf = new byte[len];
+                        System.arraycopy(payload, 0, buf, 0, i);
+                        outPos = i;
+                    }
+                    buf[outPos++] = target;
+                    fixes += (runLen - 1);
+                    i = j;
+                    lastWasCollapsed = true;
+                    continue;
+                }
+            } else if (!collapseDuplicates && i + 1 < len) {
                 byte b1 = payload[i + 1];
                 if ((b0 == CR && b1 == LF) || (b0 == LF && b1 == CR)) {
                     if (i == 0) {
