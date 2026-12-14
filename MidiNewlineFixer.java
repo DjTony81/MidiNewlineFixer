@@ -303,6 +303,20 @@ public class MidiNewlineFixer extends JFrame {
                 previewSelectedRow();
             }
         });
+        sourceField.addActionListener(e -> {
+            if (!busy) {
+                String txt = sourceField.getText().trim();
+                if (!txt.isEmpty()) {
+                    try {
+                        Path p = Paths.get(txt);
+                        if (java.nio.file.Files.isRegularFile(p)) {
+                            resultsTable.clearSelection();
+                            updatePreview(p);
+                        }
+                    } catch (java.nio.file.InvalidPathException ignored) {}
+                }
+            }
+        });
 
         java.awt.event.ActionListener refreshPreviewListener = e -> {
             if (!busy && previewedFile != null) {
@@ -329,6 +343,7 @@ public class MidiNewlineFixer extends JFrame {
             File f = fc.getSelectedFile();
             lastDirectory = f.getParentFile();
             sourceField.setText(f.getAbsolutePath());
+            resultsTable.clearSelection();
             updatePreview(f.toPath());
         }
     }
@@ -360,6 +375,7 @@ public class MidiNewlineFixer extends JFrame {
                             if (files.size() == 1) {
                                 sourceField.setText(first.getAbsolutePath());
                                 if (first.isFile() && !busy) {
+                                    resultsTable.clearSelection();
                                     updatePreview(first.toPath());
                                 }
                             } else {
