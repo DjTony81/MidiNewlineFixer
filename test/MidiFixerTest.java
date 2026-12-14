@@ -31,6 +31,7 @@ public class MidiFixerTest {
         testCliMissingValueAndOutputCollision();
         testBuildPreviewBeforeAndAfter();
         testCollapseDuplicateCrAndLf();
+        testStripLeadingNewlines();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -440,6 +441,60 @@ public class MidiFixerTest {
         assertEquals(0, interRes.totalFixes(), "intervening Text breaks cross-event Lyric pairing");
         MidiFixer.PreviewData interPrev = MidiFixer.buildPreview(interleaved, new MidiFixer.Options());
         assertEquals("Riga1\nRiga2\nRiga3", interPrev.afterText, "interleaved preview preserves line break");
+        passed++;
+    }
+
+    private static void testStripLeadingNewlines() throws Exception {
+        // Leading standalone newline event + leading \r\n in next event + normal internal \r\n
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(50, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "\n\rNel blu\r\ndipinto".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\rVolare".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(5)
+        ));
+
+        // Default: stripLeadingNewlines=true and collapseDuplicates=true
+        MidiFixer.Result res = MidiFixer.fixBytes(smf, new MidiFixer.Options());
+        assertTrue(res.validMidi, "validMidi");
+        // Leading: \r (1) + \n\r (2) = 3; internal \r\n (1) -> total 4
+        assertEquals(4, res.lyricFixes, "4 total lyric fixes");
+
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        Track t = seq.getTracks()[0];
+        // First event removed, its delta (50) folded into next event (50 + 20 = 70)
+        assertEquals(70L, t.get(0).getTick(), "leading removed delta folded");
+        assertEquals("Nel blu\rdipinto", metaText(t.get(0)), "leading stripped and internal collapsed");
+        assertEquals("\rVolare", metaText(t.get(1)), "subsequent newline kept");
+        assertEquals(80L, t.get(1).getTick(), "tick 1 preserved");
+
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals("Nel blu\ndipinto\nVolare", prev.afterText, "preview has no leading blank line");
+        assertEquals(3, prev.afterLines, "afterLines = 3");
+
+        // Idempotent second pass
+        assertEquals(0, MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options()).totalFixes(),
+                "idempotent second pass");
+
+        // With stripLeadingNewlines=false, leading newlines collapse to 1 CR instead of being removed
+        MidiFixer.Options keepLead = new MidiFixer.Options();
+        keepLead.stripLeadingNewlines = false;
+        MidiFixer.Result resKeep = MidiFixer.fixBytes(smf, keepLead);
+        MidiFixer.PreviewData prevKeep = MidiFixer.buildPreview(smf, keepLead);
+        assertEquals("\nNel blu\ndipinto\nVolare", prevKeep.afterText, "keepLead keeps 1 leading newline");
+        assertTrue(resKeep.totalFixes() > 0, "keepLead still collapses duplicates");
+
+        // A disabled newline-only Text event must NOT block leading newline removal on the first Lyric
+        byte[] disabledLead = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r\nNel blu".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options lyricOnly = new MidiFixer.Options();
+        lyricOnly.fixText = false;
+        MidiFixer.Result resDisabled = MidiFixer.fixBytes(disabledLead, lyricOnly);
+        assertEquals(2, resDisabled.lyricFixes, "disabled newline-only Text does not block leading strip");
+        Sequence seqDis = MidiSystem.getSequence(new ByteArrayInputStream(resDisabled.outputBytes));
+        assertEquals("Nel blu", metaText(seqDis.getTracks()[0].get(1)), "lyric leading newlines stripped");
         passed++;
     }
 
