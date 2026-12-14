@@ -176,6 +176,8 @@ public final class CommandLine {
                 options.fixCrossEvent = false;
             } else if (arg.equals("-no-duplicates") || arg.equals("--no-duplicates")) {
                 options.collapseDuplicates = false;
+            } else if (arg.equals("-no-leading") || arg.equals("--no-leading")) {
+                options.stripLeadingNewlines = false;
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
                 quiet = true;
             } else if (arg.equals("-target") || arg.equals("--target")) {
@@ -313,6 +315,7 @@ public final class CommandLine {
         System.out.println("  -no-text           Non modificare i meta-eventi Text (FF 01)");
         System.out.println("  -no-cross-event    Non unire 0D/0A divisi tra due eventi consecutivi");
         System.out.println("  -no-duplicates     Non ridurre 0D 0D / 0A 0A consecutivi (solo coppie miste 0D 0A / 0A 0D)");
+        System.out.println("  -no-leading        Non eliminare gli a capo 0D/0A iniziali prima del primo testo");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
         System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");

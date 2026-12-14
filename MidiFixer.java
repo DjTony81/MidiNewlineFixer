@@ -37,6 +37,7 @@ public final class MidiFixer {
         public boolean fixText = true;
         public boolean fixCrossEvent = true;
         public boolean collapseDuplicates = true;
+        public boolean stripLeadingNewlines = true;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -47,6 +48,7 @@ public final class MidiFixer {
             o.fixText = this.fixText;
             o.fixCrossEvent = this.fixCrossEvent;
             o.collapseDuplicates = this.collapseDuplicates;
+            o.stripLeadingNewlines = this.stripLeadingNewlines;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -430,9 +432,10 @@ public final class MidiFixer {
             }
         }
 
-        // Fix pass: intra-event and cross-event 0D 0A / 0A 0D collapsing
+        // Fix pass: leading newline stripping, intra-event and cross-event 0D/0A collapsing
         TrackEvent lastLyric = null;
         TrackEvent lastText = null;
+        boolean seenContent = false;
         byte target = options.targetByte;
 
         for (int idx = 0; idx < events.size(); idx++) {
@@ -441,11 +444,33 @@ public final class MidiFixer {
                 if (ev.hasNonEmptyMetaPayload) {
                     if (ev.metaType == META_LYRIC) {
                         lastText = null;
+                        seenContent = true;
                     } else if (ev.metaType == META_TEXT) {
                         lastLyric = null;
+                        seenContent = true;
                     }
                 }
                 continue;
+            }
+
+            // 0. Strip leading 0D/0A before the first actual text content in the track
+            if (options.stripLeadingNewlines && !seenContent && ev.payload.length > 0) {
+                int lead = 0;
+                while (lead < ev.payload.length && isNewline(ev.payload[lead])) {
+                    lead++;
+                }
+                if (lead > 0) {
+                    ev.payload = Arrays.copyOfRange(ev.payload, lead, ev.payload.length);
+                    if (ev.metaType == META_LYRIC) {
+                        tr.lyricFixes += lead;
+                    } else {
+                        tr.textFixes += lead;
+                    }
+                    if (ev.payload.length == 0) {
+                        ev.removed = true;
+                        continue;
+                    }
+                }
             }
 
             // 1. Intra-event pairs / consecutive newline runs
@@ -508,6 +533,7 @@ public final class MidiFixer {
             }
 
             if (!ev.removed && ev.payload.length > 0) {
+                seenContent = true;
                 if (ev.metaType == META_LYRIC) {
                     lastLyric = ev;
                     lastText = null;
