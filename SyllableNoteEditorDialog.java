@@ -1,0 +1,1135 @@
+import java.awt.BasicStroke;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.Window;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.CharacterCodingException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import javax.sound.midi.MidiSystem;
+import javax.sound.midi.Sequence;
+import javax.sound.midi.Sequencer;
+import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JDialog;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.JTable;
+import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
+import javax.swing.Timer;
+import javax.swing.event.ListSelectionEvent;
+import javax.swing.event.ListSelectionListener;
+import javax.swing.table.AbstractTableModel;
+
+/**
+ * Advanced interactive piano-roll editor for snapping MIDI Lyric/Text syllables
+ * directly onto MIDI melody notes (click-to-snap, drag-to-snap, sequential snap,
+ * auto-snap, and synchronized MIDI playback).
+ */
+public class SyllableNoteEditorDialog extends JDialog {
+
+    public interface SaveCallback {
+        boolean onSave(byte[] updatedMidiBytes);
+    }
+
+    private static final String[] NOTE_NAMES = {
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    };
+
+    private static final int LYRIC_LANE_HEIGHT = 48;
+    private static final int ROW_HEIGHT = 14;
+    private static final int KEY_WIDTH = 46;
+    private static final int RULER_HEIGHT = 24;
+
+    private static final class SyllableRow {
+        final int trackIndex;
+        final int eventIndex;
+        final long originalTick;
+        final byte[] originalPayload;
+        long tick;
+        String displayText;
+        boolean textEdited;
+
+        SyllableRow(MidiFixer.PreviewEvent ev) {
+            this.trackIndex = ev.trackIndex;
+            this.eventIndex = ev.eventIndex;
+            this.originalTick = ev.tick;
+            this.originalPayload = ev.payload;
+            this.tick = ev.tick;
+            this.displayText = MidiFixer.renderEventPayload(ev.payload, false);
+            this.textEdited = false;
+        }
+    }
+
+    private static final class ChannelItem {
+        final int channel; // -1 = all channels, 0..15 = MIDI channel 1..16
+        final String label;
+
+        ChannelItem(int channel, String label) {
+            this.channel = channel;
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private final byte[] baseMidiBytes;
+    private final SaveCallback saveCallback;
+    private final MidiFixer.MidiTimingInfo timingInfo;
+    private final List<SyllableRow> syllables = new ArrayList<SyllableRow>();
+    private List<MidiFixer.MidiNote> activeNotes = new ArrayList<MidiFixer.MidiNote>();
+
+    private final JComboBox<ChannelItem> channelCombo = new JComboBox<ChannelItem>();
+    private final JCheckBox autoAdvanceCheck = new JCheckBox("Auto-avanza al clic", true);
+    private final JButton playButton = new JButton("Play");
+    private final JButton stopButton = new JButton("Stop");
+    private final JLabel statusLabel = new JLabel(" ");
+
+    private final SyllableTableModel tableModel = new SyllableTableModel();
+    private final JTable syllableTable = new JTable(tableModel);
+    private final PianoRollPanel pianoRoll = new PianoRollPanel();
+    private final PianoKeysHeader keysHeader = new PianoKeysHeader();
+    private final BarRulerHeader rulerHeader = new BarRulerHeader();
+    private JScrollPane rollScroll;
+
+    private int minPitch = 48;
+    private int maxPitch = 84;
+    private double pixelsPerBeat = 80.0;
+    private int selectedSyllableIdx = -1;
+    private boolean dirty = false;
+
+    private Sequencer sequencer;
+    private Timer playheadTimer;
+    private long playheadTick = -1;
+
+    public SyllableNoteEditorDialog(Window owner, String title, byte[] midiBytes,
+                                    MidiFixer.Options options, SaveCallback saveCallback) {
+        super(owner, "Editor avanzato sillabe / note — " + title, ModalityType.APPLICATION_MODAL);
+        this.baseMidiBytes = midiBytes;
+        this.saveCallback = saveCallback;
+        this.timingInfo = MidiFixer.extractMidiNotes(midiBytes);
+
+        MidiFixer.PreviewData preview = MidiFixer.buildPreview(midiBytes, options);
+        for (int i = 0; i < preview.beforeEvents.size(); i++) {
+            MidiFixer.PreviewEvent ev = preview.beforeEvents.get(i);
+            if (!ev.chord) {
+                syllables.add(new SyllableRow(ev));
+            }
+        }
+
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        setSize(1120, 680);
+        setMinimumSize(new Dimension(860, 520));
+        setLocationRelativeTo(owner);
+
+        buildUi();
+        populateChannels();
+        if (!syllables.isEmpty()) {
+            selectSyllable(0, true);
+        }
+        updateStatus();
+
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                attemptClose();
+            }
+        });
+    }
+
+    private void buildUi() {
+        JPanel root = new JPanel(new BorderLayout(8, 8));
+        root.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+
+        // Top toolbar
+        JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        top.add(new JLabel("Canale melodia:"));
+        channelCombo.addActionListener(e -> {
+            refreshActiveNotes();
+            pianoRoll.repaint();
+            keysHeader.repaint();
+            tableModel.fireTableDataChanged();
+            updateStatus();
+        });
+        top.add(channelCombo);
+
+        JButton zoomOutBtn = new JButton("Zoom -");
+        zoomOutBtn.addActionListener(e -> setZoom(pixelsPerBeat * 0.75));
+        JButton zoomInBtn = new JButton("Zoom +");
+        zoomInBtn.addActionListener(e -> setZoom(pixelsPerBeat * 1.33));
+        top.add(zoomOutBtn);
+        top.add(zoomInBtn);
+
+        playButton.addActionListener(e -> startPlayback());
+        stopButton.addActionListener(e -> stopPlayback());
+        stopButton.setEnabled(false);
+        top.add(playButton);
+        top.add(stopButton);
+
+        autoAdvanceCheck.setToolTipText("Dopo aver agganciato una sillaba cliccando su una nota, seleziona automaticamente la sillaba successiva");
+        top.add(autoAdvanceCheck);
+
+        root.add(top, BorderLayout.NORTH);
+
+        // Left: Syllable table
+        syllableTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        syllableTable.setRowHeight(22);
+        syllableTable.getColumnModel().getColumn(0).setPreferredWidth(38);
+        syllableTable.getColumnModel().getColumn(0).setMaxWidth(50);
+        syllableTable.getColumnModel().getColumn(1).setPreferredWidth(130);
+        syllableTable.getColumnModel().getColumn(2).setPreferredWidth(68);
+        syllableTable.getColumnModel().getColumn(3).setPreferredWidth(54);
+        syllableTable.getSelectionModel().addListSelectionListener(new ListSelectionListener() {
+            @Override
+            public void valueChanged(ListSelectionEvent e) {
+                if (!e.getValueIsAdjusting()) {
+                    int row = syllableTable.getSelectedRow();
+                    if (row >= 0 && row < syllables.size() && row != selectedSyllableIdx) {
+                        selectedSyllableIdx = row;
+                        scrollToTick(syllables.get(row).tick);
+                        pianoRoll.repaint();
+                        updateStatus();
+                    }
+                }
+            }
+        });
+
+        JScrollPane tableScroll = new JScrollPane(syllableTable);
+        tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+
+        // Right: Piano roll
+        rollScroll = new JScrollPane(pianoRoll);
+        rollScroll.setRowHeaderView(keysHeader);
+        rollScroll.setColumnHeaderView(rulerHeader);
+        JPanel corner = new JPanel();
+        corner.setBackground(new Color(235, 238, 244));
+        rollScroll.setCorner(JScrollPane.UPPER_LEFT_CORNER, corner);
+        rollScroll.getHorizontalScrollBar().setUnitIncrement(32);
+        rollScroll.getVerticalScrollBar().setUnitIncrement(24);
+        rollScroll.setBorder(BorderFactory.createTitledBorder(
+                "Piano Roll — Clicca su una nota per agganciare la sillaba selezionata (o trascina la sillaba in alto)"));
+
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tableScroll, rollScroll);
+        split.setDividerLocation(310);
+        split.setResizeWeight(0.25);
+        root.add(split, BorderLayout.CENTER);
+
+        // Bottom controls
+        JPanel bottom = new JPanel(new BorderLayout(6, 4));
+        JPanel actionsLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+
+        JButton prevNoteBtn = new JButton("Nota prec. (Alt+\u2190)");
+        prevNoteBtn.addActionListener(e -> snapSelectedToAdjacentNote(-1));
+        JButton nextNoteBtn = new JButton("Nota succ. (Alt+\u2192)");
+        nextNoteBtn.addActionListener(e -> snapSelectedToAdjacentNote(1));
+        JButton seqSnapBtn = new JButton("Aggancia in sequenza da qui");
+        seqSnapBtn.setToolTipText("Assegna questa sillaba e le successive 1-a-1 alle note consecutive del canale");
+        seqSnapBtn.addActionListener(e -> snapSequentiallyFromSelected());
+        JButton autoSnapBtn = new JButton("Auto-aggancia tutte");
+        autoSnapBtn.setToolTipText("Aggancia automaticamente tutte le sillabe alla nota più vicina sul canale selezionato");
+        autoSnapBtn.addActionListener(e -> autoSnapAllSyllables());
+        JButton resetBtn = new JButton("Ripristina");
+        resetBtn.addActionListener(e -> resetAll());
+
+        actionsLeft.add(prevNoteBtn);
+        actionsLeft.add(nextNoteBtn);
+        actionsLeft.add(seqSnapBtn);
+        actionsLeft.add(autoSnapBtn);
+        actionsLeft.add(resetBtn);
+
+        JPanel actionsRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
+        JButton saveBtn = new JButton("Salva nel MIDI");
+        saveBtn.setFont(saveBtn.getFont().deriveFont(Font.BOLD));
+        saveBtn.addActionListener(e -> saveChanges());
+        JButton closeBtn = new JButton("Chiudi");
+        closeBtn.addActionListener(e -> attemptClose());
+        actionsRight.add(saveBtn);
+        actionsRight.add(closeBtn);
+
+        JPanel btnRow = new JPanel(new BorderLayout());
+        btnRow.add(actionsLeft, BorderLayout.WEST);
+        btnRow.add(actionsRight, BorderLayout.EAST);
+
+        statusLabel.setForeground(new Color(65, 65, 65));
+        statusLabel.setBorder(BorderFactory.createEmptyBorder(2, 4, 0, 4));
+
+        bottom.add(btnRow, BorderLayout.NORTH);
+        bottom.add(statusLabel, BorderLayout.SOUTH);
+        root.add(bottom, BorderLayout.SOUTH);
+
+        // Keyboard shortcuts: Alt+Left / Alt+Right
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, KeyEvent.ALT_DOWN_MASK), "snapPrevNote");
+        root.getActionMap().put("snapPrevNote", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                snapSelectedToAdjacentNote(-1);
+            }
+        });
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, KeyEvent.ALT_DOWN_MASK), "snapNextNote");
+        root.getActionMap().put("snapNextNote", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                snapSelectedToAdjacentNote(1);
+            }
+        });
+
+        setContentPane(root);
+    }
+
+    private void populateChannels() {
+        channelCombo.removeAllItems();
+        int bestIdx = -1;
+        int bestScore = -1;
+        int itemIdx = 0;
+
+        for (int ch = 0; ch < 16; ch++) {
+            int cnt = timingInfo.channelNoteCounts[ch];
+            if (cnt > 0) {
+                String suffix = (ch == 9) ? " [Drums]" : (ch == 3 || ch == 4 ? " [Melodia]" : "");
+                channelCombo.addItem(new ChannelItem(ch, "Canale " + (ch + 1) + " (" + cnt + " note)" + suffix));
+                // Prefer standard karaoke melody channels (Ch 4 / Ch 5), then most notes on non-drum channels
+                int score = cnt;
+                if (ch == 9) {
+                    score = 1;
+                } else if (ch == 3 || ch == 4) {
+                    score += 100000;
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestIdx = itemIdx;
+                }
+                itemIdx++;
+            }
+        }
+        channelCombo.addItem(new ChannelItem(-1, "Tutti i canali (" + timingInfo.notes.size() + " note)"));
+        if (bestIdx >= 0) {
+            channelCombo.setSelectedIndex(bestIdx);
+        } else {
+            channelCombo.setSelectedIndex(0);
+        }
+        refreshActiveNotes();
+    }
+
+    private void refreshActiveNotes() {
+        ChannelItem sel = (ChannelItem) channelCombo.getSelectedItem();
+        int ch = (sel != null) ? sel.channel : -1;
+        List<MidiFixer.MidiNote> filtered = new ArrayList<MidiFixer.MidiNote>();
+        int lo = 127;
+        int hi = 0;
+        for (int i = 0; i < timingInfo.notes.size(); i++) {
+            MidiFixer.MidiNote n = timingInfo.notes.get(i);
+            if (ch < 0 || n.channel == ch) {
+                filtered.add(n);
+                if (n.pitch < lo) {
+                    lo = n.pitch;
+                }
+                if (n.pitch > hi) {
+                    hi = n.pitch;
+                }
+            }
+        }
+        activeNotes = filtered;
+        if (lo <= hi) {
+            minPitch = Math.max(0, lo - 3);
+            maxPitch = Math.min(127, hi + 3);
+        } else {
+            minPitch = 48;
+            maxPitch = 84;
+        }
+        updateRollSizes();
+    }
+
+    private void setZoom(double newPpb) {
+        pixelsPerBeat = Math.max(24.0, Math.min(280.0, newPpb));
+        updateRollSizes();
+        if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+            scrollToTick(syllables.get(selectedSyllableIdx).tick);
+        }
+    }
+
+    private long getTimelineTicks() {
+        long maxT = timingInfo.totalTicks;
+        for (int i = 0; i < syllables.size(); i++) {
+            if (syllables.get(i).tick > maxT) {
+                maxT = syllables.get(i).tick;
+            }
+        }
+        return Math.max(maxT + timingInfo.ppqn * 4L, timingInfo.ppqn * 16L);
+    }
+
+    private int tickToX(long tick) {
+        return 12 + (int) Math.round((tick / (double) timingInfo.ppqn) * pixelsPerBeat);
+    }
+
+    private long xToTick(int x) {
+        double beats = Math.max(0.0, (x - 12) / pixelsPerBeat);
+        return Math.round(beats * timingInfo.ppqn);
+    }
+
+    private int pitchToY(int pitch) {
+        return LYRIC_LANE_HEIGHT + (maxPitch - pitch) * ROW_HEIGHT;
+    }
+
+    private void updateRollSizes() {
+        int width = tickToX(getTimelineTicks()) + 60;
+        int height = LYRIC_LANE_HEIGHT + (maxPitch - minPitch + 1) * ROW_HEIGHT + 16;
+        pianoRoll.setPreferredSize(new Dimension(width, height));
+        keysHeader.setPreferredSize(new Dimension(KEY_WIDTH, height));
+        rulerHeader.setPreferredSize(new Dimension(width, RULER_HEIGHT));
+        pianoRoll.revalidate();
+        keysHeader.revalidate();
+        rulerHeader.revalidate();
+        pianoRoll.repaint();
+        keysHeader.repaint();
+        rulerHeader.repaint();
+    }
+
+    private void selectSyllable(int idx, boolean scroll) {
+        if (idx < 0 || idx >= syllables.size()) {
+            return;
+        }
+        selectedSyllableIdx = idx;
+        syllableTable.setRowSelectionInterval(idx, idx);
+        syllableTable.scrollRectToVisible(syllableTable.getCellRect(idx, 0, true));
+        if (scroll) {
+            scrollToTick(syllables.get(idx).tick);
+        }
+        pianoRoll.repaint();
+        updateStatus();
+    }
+
+    private void scrollToTick(long tick) {
+        if (rollScroll == null) {
+            return;
+        }
+        int x = tickToX(tick);
+        Rectangle view = rollScroll.getViewport().getViewRect();
+        int targetX = Math.max(0, x - view.width / 3);
+        pianoRoll.scrollRectToVisible(new Rectangle(targetX, view.y, view.width, Math.max(1, view.height)));
+    }
+
+    private void snapSyllableToTick(int idx, long newTick, boolean allowAutoAdvance) {
+        if (idx < 0 || idx >= syllables.size()) {
+            return;
+        }
+        SyllableRow row = syllables.get(idx);
+        row.tick = Math.max(0L, newTick);
+        dirty = true;
+        tableModel.fireTableRowsUpdated(idx, idx);
+        pianoRoll.repaint();
+        if (allowAutoAdvance && autoAdvanceCheck.isSelected() && idx + 1 < syllables.size()) {
+            selectSyllable(idx + 1, true);
+        } else {
+            updateStatus();
+        }
+    }
+
+    private void snapSelectedToAdjacentNote(int dir) {
+        if (selectedSyllableIdx < 0 || selectedSyllableIdx >= syllables.size() || activeNotes.isEmpty()) {
+            return;
+        }
+        long curTick = syllables.get(selectedSyllableIdx).tick;
+        MidiFixer.MidiNote target = null;
+        if (dir > 0) {
+            for (int i = 0; i < activeNotes.size(); i++) {
+                if (activeNotes.get(i).startTick > curTick) {
+                    target = activeNotes.get(i);
+                    break;
+                }
+            }
+        } else {
+            for (int i = activeNotes.size() - 1; i >= 0; i--) {
+                if (activeNotes.get(i).startTick < curTick) {
+                    target = activeNotes.get(i);
+                    break;
+                }
+            }
+        }
+        if (target != null) {
+            snapSyllableToTick(selectedSyllableIdx, target.startTick, false);
+            scrollToTick(target.startTick);
+        }
+    }
+
+    private void snapSequentiallyFromSelected() {
+        if (selectedSyllableIdx < 0 || selectedSyllableIdx >= syllables.size() || activeNotes.isEmpty()) {
+            return;
+        }
+        // Build distinct sorted note-onset ticks on the selected channel
+        List<Long> onsets = collectDistinctNoteOnsets();
+        if (onsets.isEmpty()) {
+            return;
+        }
+        long startTick = syllables.get(selectedSyllableIdx).tick;
+        int onsetIdx = 0;
+        long bestDist = Long.MAX_VALUE;
+        for (int i = 0; i < onsets.size(); i++) {
+            long d = Math.abs(onsets.get(i).longValue() - startTick);
+            if (d < bestDist) {
+                bestDist = d;
+                onsetIdx = i;
+            }
+        }
+        int snapped = 0;
+        for (int s = selectedSyllableIdx; s < syllables.size() && onsetIdx < onsets.size(); s++) {
+            SyllableRow r = syllables.get(s);
+            String trimmed = r.displayText.replace("\n", "").trim();
+            if (trimmed.isEmpty()) {
+                // Keep pure-newline events attached to the previous syllable's tick
+                if (s > 0) {
+                    r.tick = syllables.get(s - 1).tick;
+                }
+                continue;
+            }
+            r.tick = onsets.get(onsetIdx++).longValue();
+            snapped++;
+        }
+        if (snapped > 0) {
+            dirty = true;
+            tableModel.fireTableDataChanged();
+            syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
+            pianoRoll.repaint();
+            updateStatus();
+        }
+    }
+
+    private void autoSnapAllSyllables() {
+        if (syllables.isEmpty() || activeNotes.isEmpty()) {
+            return;
+        }
+        List<Long> onsets = collectDistinctNoteOnsets();
+        if (onsets.isEmpty()) {
+            return;
+        }
+        long maxTolerance = timingInfo.ppqn * 2L;
+        int snapped = 0;
+        for (int s = 0; s < syllables.size(); s++) {
+            SyllableRow r = syllables.get(s);
+            if (r.displayText.replace("\n", "").trim().isEmpty()) {
+                continue;
+            }
+            long bestTick = r.tick;
+            long bestDist = Long.MAX_VALUE;
+            for (int i = 0; i < onsets.size(); i++) {
+                long t = onsets.get(i).longValue();
+                long d = Math.abs(t - r.tick);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestTick = t;
+                }
+            }
+            if (bestDist <= maxTolerance && bestTick != r.tick) {
+                r.tick = bestTick;
+                snapped++;
+            }
+        }
+        if (snapped > 0) {
+            dirty = true;
+            tableModel.fireTableDataChanged();
+            if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+                syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
+            }
+            pianoRoll.repaint();
+        }
+        statusLabel.setText("Auto-aggancio completato: " + snapped + " sillabe allineate alle note del canale.");
+    }
+
+    private List<Long> collectDistinctNoteOnsets() {
+        List<Long> onsets = new ArrayList<Long>();
+        long last = -1L;
+        for (int i = 0; i < activeNotes.size(); i++) {
+            long t = activeNotes.get(i).startTick;
+            if (t != last) {
+                onsets.add(Long.valueOf(t));
+                last = t;
+            }
+        }
+        return onsets;
+    }
+
+    private void resetAll() {
+        for (int i = 0; i < syllables.size(); i++) {
+            SyllableRow r = syllables.get(i);
+            r.tick = r.originalTick;
+            r.displayText = MidiFixer.renderEventPayload(r.originalPayload, false);
+            r.textEdited = false;
+        }
+        dirty = false;
+        tableModel.fireTableDataChanged();
+        if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+            syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
+        }
+        pianoRoll.repaint();
+        updateStatus();
+    }
+
+    private void saveChanges() {
+        if (syllableTable.isEditing()) {
+            javax.swing.table.TableCellEditor editor = syllableTable.getCellEditor();
+            if (editor != null && !editor.stopCellEditing()) {
+                return;
+            }
+        }
+        List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
+        for (int i = 0; i < syllables.size(); i++) {
+            SyllableRow r = syllables.get(i);
+            if (r.tick != r.originalTick || r.textEdited) {
+                byte[] newPay = null;
+                if (r.textEdited) {
+                    try {
+                        newPay = MidiFixer.encodeEditedText(r.displayText);
+                    } catch (IllegalArgumentException ex) {
+                        JOptionPane.showMessageDialog(this,
+                                "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                }
+                moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
+            }
+        }
+        if (moves.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Nessuna modifica da salvare.", "Info",
+                    JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        byte[] updated = MidiFixer.applySyllableRetiming(baseMidiBytes, moves);
+        if (saveCallback != null && saveCallback.onSave(updated)) {
+            dirty = false;
+            stopPlayback();
+            dispose();
+        }
+    }
+
+    private void attemptClose() {
+        if (dirty) {
+            int choice = JOptionPane.showConfirmDialog(this,
+                    "Ci sono sillabe riposizionate non salvate. Vuoi chiudere senza salvare?",
+                    "Modifiche non salvate",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (choice != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+        stopPlayback();
+        dispose();
+    }
+
+    private void startPlayback() {
+        stopPlayback();
+        try {
+            // Build current preview MIDI bytes with pending moves so playback reflects edits!
+            List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow r = syllables.get(i);
+                if (r.tick != r.originalTick) {
+                    moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, null));
+                }
+            }
+            byte[] playBytes = moves.isEmpty() ? baseMidiBytes
+                    : MidiFixer.applySyllableRetiming(baseMidiBytes, moves);
+
+            Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(playBytes));
+            sequencer = MidiSystem.getSequencer();
+            sequencer.open();
+            sequencer.setSequence(seq);
+            if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+                long start = Math.max(0L, syllables.get(selectedSyllableIdx).tick - timingInfo.ppqn);
+                sequencer.setTickPosition(start);
+            }
+            sequencer.start();
+            playButton.setEnabled(false);
+            stopButton.setEnabled(true);
+
+            playheadTimer = new Timer(40, e -> {
+                if (sequencer == null || !sequencer.isRunning()) {
+                    stopPlayback();
+                    return;
+                }
+                playheadTick = sequencer.getTickPosition();
+                pianoRoll.repaint();
+            });
+            playheadTimer.start();
+        } catch (Exception ex) {
+            stopPlayback();
+            JOptionPane.showMessageDialog(this,
+                    "Impossibile avviare la riproduzione MIDI: " + ex.getMessage(),
+                    "Audio MIDI", JOptionPane.WARNING_MESSAGE);
+        }
+    }
+
+    private void stopPlayback() {
+        if (playheadTimer != null) {
+            playheadTimer.stop();
+            playheadTimer = null;
+        }
+        if (sequencer != null) {
+            try {
+                if (sequencer.isRunning()) {
+                    sequencer.stop();
+                }
+                sequencer.close();
+            } catch (Exception ignored) {}
+            sequencer = null;
+        }
+        playheadTick = -1;
+        playButton.setEnabled(true);
+        stopButton.setEnabled(false);
+        pianoRoll.repaint();
+    }
+
+    private String findNoteLabelAtTick(long tick) {
+        for (int i = 0; i < activeNotes.size(); i++) {
+            MidiFixer.MidiNote n = activeNotes.get(i);
+            if (n.startTick == tick) {
+                return formatPitch(n.pitch);
+            }
+            if (n.startTick > tick) {
+                break;
+            }
+        }
+        return "\u2014";
+    }
+
+    private static String formatPitch(int pitch) {
+        int octave = (pitch / 12) - 1;
+        return NOTE_NAMES[pitch % 12] + octave;
+    }
+
+    private void updateStatus() {
+        int moved = 0;
+        for (int i = 0; i < syllables.size(); i++) {
+            if (syllables.get(i).tick != syllables.get(i).originalTick || syllables.get(i).textEdited) {
+                moved++;
+            }
+        }
+        String selInfo = "";
+        if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+            SyllableRow r = syllables.get(selectedSyllableIdx);
+            selInfo = "Sillaba #" + (selectedSyllableIdx + 1) + " \"" + cleanSingleLine(r.displayText)
+                    + "\" @ tick " + r.tick + " (nota: " + findNoteLabelAtTick(r.tick) + ")  |  ";
+        }
+        statusLabel.setText(selInfo + "Note nel canale: " + activeNotes.size()
+                + "  |  Modifiche pendenti: " + moved);
+    }
+
+    private static String cleanSingleLine(String s) {
+        return s.replace("\n", "\u21b5");
+    }
+
+    // --- Table model ---
+
+    private final class SyllableTableModel extends AbstractTableModel {
+        private final String[] cols = {"#", "Sillaba", "Tick", "Nota"};
+
+        @Override
+        public int getRowCount() {
+            return syllables.size();
+        }
+
+        @Override
+        public int getColumnCount() {
+            return cols.length;
+        }
+
+        @Override
+        public String getColumnName(int column) {
+            return cols[column];
+        }
+
+        @Override
+        public boolean isCellEditable(int rowIndex, int columnIndex) {
+            return columnIndex == 1;
+        }
+
+        @Override
+        public Object getValueAt(int rowIndex, int columnIndex) {
+            SyllableRow r = syllables.get(rowIndex);
+            switch (columnIndex) {
+                case 0: return Integer.valueOf(rowIndex + 1);
+                case 1: return cleanSingleLine(r.displayText);
+                case 2: return Long.valueOf(r.tick);
+                case 3: return findNoteLabelAtTick(r.tick);
+                default: return "";
+            }
+        }
+
+        @Override
+        public void setValueAt(Object aValue, int rowIndex, int columnIndex) {
+            if (columnIndex == 1 && aValue != null) {
+                SyllableRow r = syllables.get(rowIndex);
+                String val = aValue.toString().replace("\u21b5", "\n");
+                if (!val.equals(r.displayText)) {
+                    r.displayText = val;
+                    r.textEdited = true;
+                    dirty = true;
+                    fireTableRowsUpdated(rowIndex, rowIndex);
+                    pianoRoll.repaint();
+                    updateStatus();
+                }
+            }
+        }
+    }
+
+    // --- Piano Roll custom component ---
+
+    private final class PianoRollPanel extends JPanel {
+        private MidiFixer.MidiNote hoveredNote = null;
+        private int draggingSyllableIdx = -1;
+
+        PianoRollPanel() {
+            setBackground(Color.WHITE);
+            MouseAdapter mouse = new MouseAdapter() {
+                @Override
+                public void mouseMoved(MouseEvent e) {
+                    MidiFixer.MidiNote hit = hitTestNote(e.getPoint());
+                    if (hit != hoveredNote) {
+                        hoveredNote = hit;
+                        setCursor(hit != null || hitTestSyllable(e.getPoint()) >= 0
+                                ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                                : Cursor.getDefaultCursor());
+                        setToolTipText(hit != null
+                                ? formatPitch(hit.pitch) + " (Ch " + (hit.channel + 1) + ") — tick " + hit.startTick
+                                : null);
+                        repaint();
+                    }
+                }
+
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    if (e.getY() < LYRIC_LANE_HEIGHT) {
+                        int sIdx = hitTestSyllable(e.getPoint());
+                        if (sIdx >= 0) {
+                            selectSyllable(sIdx, false);
+                            draggingSyllableIdx = sIdx;
+                        }
+                        return;
+                    }
+                    MidiFixer.MidiNote hit = hitTestNote(e.getPoint());
+                    if (hit != null && selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+                        snapSyllableToTick(selectedSyllableIdx, hit.startTick, true);
+                    }
+                }
+
+                @Override
+                public void mouseDragged(MouseEvent e) {
+                    if (draggingSyllableIdx >= 0 && draggingSyllableIdx < syllables.size()) {
+                        long tick = xToTick(e.getX());
+                        if (!e.isShiftDown()) {
+                            // Magnetic snap to nearest note onset within 16 pixels
+                            long bestTick = tick;
+                            int bestPx = 16;
+                            for (int i = 0; i < activeNotes.size(); i++) {
+                                long nt = activeNotes.get(i).startTick;
+                                int dx = Math.abs(tickToX(nt) - e.getX());
+                                if (dx < bestPx) {
+                                    bestPx = dx;
+                                    bestTick = nt;
+                                }
+                            }
+                            tick = bestTick;
+                        }
+                        snapSyllableToTick(draggingSyllableIdx, tick, false);
+                    }
+                }
+
+                @Override
+                public void mouseReleased(MouseEvent e) {
+                    draggingSyllableIdx = -1;
+                }
+            };
+            addMouseListener(mouse);
+            addMouseMotionListener(mouse);
+        }
+
+        private MidiFixer.MidiNote hitTestNote(Point p) {
+            if (p.y < LYRIC_LANE_HEIGHT) {
+                return null;
+            }
+            for (int i = activeNotes.size() - 1; i >= 0; i--) {
+                MidiFixer.MidiNote n = activeNotes.get(i);
+                int x1 = tickToX(n.startTick);
+                int x2 = Math.max(x1 + 8, tickToX(n.endTick));
+                int y = pitchToY(n.pitch);
+                if (p.x >= x1 - 2 && p.x <= x2 + 2 && p.y >= y && p.y <= y + ROW_HEIGHT) {
+                    return n;
+                }
+            }
+            return null;
+        }
+
+        private int hitTestSyllable(Point p) {
+            if (p.y < 0 || p.y >= LYRIC_LANE_HEIGHT) {
+                return -1;
+            }
+            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.PLAIN, 11.5f));
+            // 1. Exact pill hit in reverse paint order (topmost pill wins, respecting row parity)
+            for (int i = syllables.size() - 1; i >= 0; i--) {
+                SyllableRow r = syllables.get(i);
+                int x = tickToX(r.tick);
+                int py = (i % 2 == 0) ? 5 : 24;
+                String label = cleanSingleLine(r.displayText);
+                if (label.isEmpty()) {
+                    label = "\u00b7";
+                }
+                int pw = Math.max(20, fm.stringWidth(label) + 10);
+                if (p.x >= x && p.x <= x + pw && p.y >= py && p.y <= py + 17) {
+                    return i;
+                }
+            }
+            // 2. Fallback: nearest syllable on the clicked row within 28px
+            int clickedRow = (p.y < 23) ? 0 : 1;
+            int bestIdx = -1;
+            int bestDist = 28;
+            for (int i = 0; i < syllables.size(); i++) {
+                if ((i % 2) != clickedRow) {
+                    continue;
+                }
+                int sx = tickToX(syllables.get(i).tick);
+                int d = Math.abs(p.x - sx);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            Graphics2D g2 = (Graphics2D) g;
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+            Rectangle clip = g2.getClipBounds();
+            int clipL = (clip != null) ? clip.x : 0;
+            int clipR = (clip != null) ? clip.x + clip.width : getWidth();
+
+            // 1. Lyric lane background
+            g2.setColor(new Color(248, 249, 252));
+            g2.fillRect(clipL, 0, clipR - clipL, LYRIC_LANE_HEIGHT);
+            g2.setColor(new Color(200, 208, 220));
+            g2.drawLine(clipL, LYRIC_LANE_HEIGHT - 1, clipR, LYRIC_LANE_HEIGHT - 1);
+
+            // 2. Pitch rows shading
+            for (int p = minPitch; p <= maxPitch; p++) {
+                int y = pitchToY(p);
+                int pc = p % 12;
+                boolean black = (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10);
+                g2.setColor(black ? new Color(242, 244, 248) : Color.WHITE);
+                g2.fillRect(clipL, y, clipR - clipL, ROW_HEIGHT);
+                g2.setColor(pc == 0 ? new Color(208, 214, 224) : new Color(235, 237, 242));
+                g2.drawLine(clipL, y + ROW_HEIGHT, clipR, y + ROW_HEIGHT);
+            }
+
+            // 3. Beat / Bar grid lines
+            long startBeat = Math.max(0L, (long) Math.floor((clipL - 12) / pixelsPerBeat));
+            long endBeat = (long) Math.ceil((clipR - 12) / pixelsPerBeat) + 1;
+            for (long beat = startBeat; beat <= endBeat; beat++) {
+                int x = tickToX(beat * timingInfo.ppqn);
+                boolean isBar = (beat % 4 == 0);
+                g2.setColor(isBar ? new Color(195, 203, 215) : new Color(232, 236, 242));
+                g2.drawLine(x, LYRIC_LANE_HEIGHT, x, getHeight());
+            }
+
+            // Build set of snapped ticks for green note highlighting
+            Map<Long, Boolean> snappedTicks = new HashMap<Long, Boolean>();
+            for (int i = 0; i < syllables.size(); i++) {
+                snappedTicks.put(Long.valueOf(syllables.get(i).tick), Boolean.TRUE);
+            }
+
+            // 4. MIDI Notes
+            for (int i = 0; i < activeNotes.size(); i++) {
+                MidiFixer.MidiNote n = activeNotes.get(i);
+                int x1 = tickToX(n.startTick);
+                int x2 = Math.max(x1 + 8, tickToX(n.endTick));
+                if (x2 < clipL || x1 > clipR) {
+                    continue;
+                }
+                int y = pitchToY(n.pitch) + 1;
+                int h = ROW_HEIGHT - 2;
+                boolean isSnapped = snappedTicks.containsKey(Long.valueOf(n.startTick));
+                boolean isHover = (n == hoveredNote);
+                if (isHover) {
+                    g2.setColor(new Color(255, 165, 0));
+                } else if (isSnapped) {
+                    g2.setColor(new Color(46, 160, 88));
+                } else {
+                    g2.setColor(new Color(78, 134, 214));
+                }
+                g2.fillRoundRect(x1, y, x2 - x1, h, 4, 4);
+                g2.setColor(isHover ? new Color(160, 80, 0) : new Color(35, 65, 110));
+                g2.drawRoundRect(x1, y, x2 - x1, h, 4, 4);
+            }
+
+            // 5. Syllables in top lane + drop line for selected syllable
+            Font baseFont = getFont().deriveFont(Font.PLAIN, 11.5f);
+            Font boldFont = baseFont.deriveFont(Font.BOLD);
+            g2.setFont(baseFont);
+            FontMetrics fm = g2.getFontMetrics();
+
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow r = syllables.get(i);
+                int x = tickToX(r.tick);
+                if (x + 120 < clipL || x - 40 > clipR) {
+                    continue;
+                }
+                String label = cleanSingleLine(r.displayText);
+                if (label.isEmpty()) {
+                    label = "\u00b7";
+                }
+                int tw = fm.stringWidth(label);
+                int pw = Math.max(20, tw + 10);
+                int py = (i % 2 == 0) ? 5 : 24;
+                boolean sel = (i == selectedSyllableIdx);
+
+                if (sel) {
+                    g2.setColor(new Color(210, 45, 45, 140));
+                    g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_BEVEL,
+                            0, new float[]{4, 4}, 0));
+                    g2.drawLine(x, py + 17, x, getHeight());
+                    g2.setStroke(new BasicStroke(1f));
+                }
+
+                g2.setColor(sel ? new Color(255, 232, 165) : new Color(235, 240, 250));
+                g2.fillRoundRect(x, py, pw, 17, 6, 6);
+                g2.setColor(sel ? new Color(190, 90, 0) : new Color(145, 160, 185));
+                g2.drawRoundRect(x, py, pw, 17, 6, 6);
+
+                // First visible char in red, matching main preview convention
+                int firstVis = -1;
+                for (int k = 0; k < label.length(); k++) {
+                    if (!Character.isWhitespace(label.charAt(k))) {
+                        firstVis = k;
+                        break;
+                    }
+                }
+                int tx = x + 5;
+                int ty = py + 12;
+                if (firstVis >= 0) {
+                    if (firstVis > 0) {
+                        String pre = label.substring(0, firstVis);
+                        g2.setFont(baseFont);
+                        g2.setColor(Color.DARK_GRAY);
+                        g2.drawString(pre, tx, ty);
+                        tx += fm.stringWidth(pre);
+                    }
+                    String chStr = label.substring(firstVis, firstVis + 1);
+                    g2.setFont(boldFont);
+                    g2.setColor(new Color(200, 0, 0));
+                    g2.drawString(chStr, tx, ty);
+                    tx += g2.getFontMetrics(boldFont).stringWidth(chStr);
+                    if (firstVis + 1 < label.length()) {
+                        g2.setFont(baseFont);
+                        g2.setColor(Color.BLACK);
+                        g2.drawString(label.substring(firstVis + 1), tx, ty);
+                    }
+                } else {
+                    g2.setFont(baseFont);
+                    g2.setColor(Color.GRAY);
+                    g2.drawString(label, tx, ty);
+                }
+            }
+
+            // 6. Playhead
+            if (playheadTick >= 0) {
+                int px = tickToX(playheadTick);
+                g2.setColor(new Color(220, 20, 20));
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawLine(px, 0, px, getHeight());
+                g2.setStroke(new BasicStroke(1f));
+            }
+        }
+    }
+
+    private final class PianoKeysHeader extends JPanel {
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            g.setColor(new Color(235, 238, 244));
+            g.fillRect(0, 0, getWidth(), LYRIC_LANE_HEIGHT);
+            g.setColor(Color.DARK_GRAY);
+            g.setFont(getFont().deriveFont(Font.BOLD, 10f));
+            g.drawString("Sillabe", 4, 28);
+            g.setColor(new Color(190, 198, 210));
+            g.drawLine(0, LYRIC_LANE_HEIGHT - 1, getWidth(), LYRIC_LANE_HEIGHT - 1);
+
+            g.setFont(getFont().deriveFont(Font.PLAIN, 10f));
+            for (int p = minPitch; p <= maxPitch; p++) {
+                int y = pitchToY(p);
+                int pc = p % 12;
+                boolean black = (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10);
+                g.setColor(black ? new Color(65, 70, 82) : Color.WHITE);
+                g.fillRect(0, y, getWidth() - 1, ROW_HEIGHT);
+                g.setColor(new Color(195, 200, 210));
+                g.drawLine(0, y + ROW_HEIGHT, getWidth(), y + ROW_HEIGHT);
+                if (pc == 0 || !black) {
+                    g.setColor(pc == 0 ? new Color(20, 50, 120) : Color.DARK_GRAY);
+                    g.drawString(formatPitch(p), 5, y + ROW_HEIGHT - 3);
+                }
+            }
+        }
+    }
+
+    private final class BarRulerHeader extends JPanel {
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            Rectangle clip = g.getClipBounds();
+            int clipL = (clip != null) ? clip.x : 0;
+            int clipR = (clip != null) ? clip.x + clip.width : getWidth();
+            g.setColor(new Color(235, 238, 244));
+            g.fillRect(clipL, 0, clipR - clipL, getHeight());
+            g.setColor(new Color(185, 192, 204));
+            g.drawLine(clipL, getHeight() - 1, clipR, getHeight() - 1);
+
+            g.setFont(getFont().deriveFont(Font.PLAIN, 10f));
+            long startBeat = Math.max(0L, (long) Math.floor((clipL - 12) / pixelsPerBeat));
+            long endBeat = (long) Math.ceil((clipR - 12) / pixelsPerBeat) + 1;
+            for (long beat = startBeat; beat <= endBeat; beat++) {
+                int x = tickToX(beat * timingInfo.ppqn);
+                if (beat % 4 == 0) {
+                    g.setColor(Color.DARK_GRAY);
+                    g.drawLine(x, 4, x, getHeight() - 1);
+                    g.drawString("Mis. " + (beat / 4 + 1), x + 3, 16);
+                } else {
+                    g.setColor(new Color(165, 172, 184));
+                    g.drawLine(x, getHeight() - 7, x, getHeight() - 1);
+                }
+            }
+        }
+    }
+}

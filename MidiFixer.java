@@ -47,6 +47,7 @@ public final class MidiFixer {
         public boolean fixCrossEvent = true;
         public boolean collapseDuplicates = true;
         public boolean stripLeadingNewlines = true;
+        public boolean stripAllRightsReserved = true;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -58,6 +59,7 @@ public final class MidiFixer {
             o.fixCrossEvent = this.fixCrossEvent;
             o.collapseDuplicates = this.collapseDuplicates;
             o.stripLeadingNewlines = this.stripLeadingNewlines;
+            o.stripAllRightsReserved = this.stripAllRightsReserved;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -764,20 +766,30 @@ public final class MidiFixer {
             TrackEvent ev = events.get(i);
             if (ev.metaType == META_LYRIC && ev.hasNonNewlineMetaPayload) {
                 trackHasLyrics = true;
-            } else if (ev.metaType == META_TEXT && ev.isTargetMeta && ev.hasNonNewlineMetaPayload) {
-                if (isChordEvent(trackName, META_TEXT, ev.payload, false)) {
-                    unambiguousTextChords++;
-                } else if (!isChordEvent(trackName, META_TEXT, ev.payload, true)) {
-                    nonChordTextEvents++;
+            } else if (ev.metaType == META_TEXT && ev.hasNonNewlineMetaPayload) {
+                byte[] textPayload = extractMetaPayload(ev);
+                if (textPayload != null) {
+                    if (isChordEvent(trackName, META_TEXT, textPayload, false)) {
+                        unambiguousTextChords++;
+                    } else if (!isChordEvent(trackName, META_TEXT, textPayload, true)) {
+                        nonChordTextEvents++;
+                    }
                 }
             }
         }
         boolean textChannelIsChords = trackHasLyrics && unambiguousTextChords >= 4 && nonChordTextEvents == 0;
 
+        if (options.stripAllRightsReserved) {
+            stripLeadingAllRightsReservedLine(events, trackName, textChannelIsChords, tr);
+        }
+
         byte target = options.targetByte;
 
         for (int idx = 0; idx < events.size(); idx++) {
             TrackEvent ev = events.get(idx);
+            if (ev.removed) {
+                continue;
+            }
             if (!ev.isTargetMeta) {
                 if (ev.hasNonEmptyMetaPayload) {
                     if (ev.metaType == META_LYRIC) {
@@ -1259,6 +1271,139 @@ public final class MidiFixer {
     }
 
     private static final Charset MIDI_TEXT_CHARSET = resolveMidiCharset();
+
+    private static final Pattern ALL_RIGHTS_RESERVED_LINE = Pattern.compile(
+            "(?iu)^[^\\p{L}\\p{N}]*all\\s+rights?\\s+reserved[^\\p{L}\\p{N}]*$");
+
+    private static byte[] extractMetaPayload(TrackEvent ev) {
+        if (ev.isTargetMeta) {
+            return ev.payload;
+        }
+        if (ev.rawBody == null || ev.rawBody.length <= 2) {
+            return null;
+        }
+        VlqResult len = readVlq(ev.rawBody, 2, ev.rawBody.length);
+        if (len == null || len.nextPos + len.value > ev.rawBody.length) {
+            return null;
+        }
+        return Arrays.copyOfRange(ev.rawBody, len.nextPos, len.nextPos + (int) len.value);
+    }
+
+    private static void stripLeadingAllRightsReservedLine(List<TrackEvent> events, String trackName,
+                                                          boolean textChannelIsChords, TrackResult tr) {
+        ByteArrayOutputStream firstLineBuf = new ByteArrayOutputStream();
+        List<TrackEvent> fullEvents = new ArrayList<TrackEvent>();
+        TrackEvent tailEvent = null;
+        int tailCutOffset = 0;
+        boolean started = false;
+
+        for (int i = 0; i < events.size(); i++) {
+            TrackEvent ev = events.get(i);
+            if (ev.removed) {
+                continue;
+            }
+            if (!ev.isTargetMeta) {
+                if (!started && (ev.metaType == META_LYRIC || ev.metaType == META_TEXT)
+                        && ev.hasNonNewlineMetaPayload) {
+                    byte[] nonTargetPayload = extractMetaPayload(ev);
+                    if (nonTargetPayload != null
+                            && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (ev.payload == null || ev.payload.length == 0) {
+                continue;
+            }
+            if (isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+                continue;
+            }
+            if (!started) {
+                if (!hasVisibleText(ev.payload)) {
+                    continue;
+                }
+                // Skip any leading newline/whitespace bytes before the first visible char in this event
+                int p = 0;
+                while (p < ev.payload.length && (isNewline(ev.payload[p]) || isBlankSeparator(ev.payload[p]))) {
+                    p++;
+                }
+                started = true;
+                int nlPos = -1;
+                for (int k = p; k < ev.payload.length; k++) {
+                    if (isNewline(ev.payload[k])) {
+                        nlPos = k;
+                        break;
+                    }
+                    firstLineBuf.write(ev.payload[k]);
+                }
+                if (nlPos >= 0) {
+                    int afterNl = nlPos;
+                    while (afterNl < ev.payload.length && isNewline(ev.payload[afterNl])) {
+                        afterNl++;
+                    }
+                    tailEvent = ev;
+                    tailCutOffset = afterNl;
+                    break;
+                }
+                fullEvents.add(ev);
+            } else {
+                int nlPos = -1;
+                for (int k = 0; k < ev.payload.length; k++) {
+                    if (isNewline(ev.payload[k])) {
+                        nlPos = k;
+                        break;
+                    }
+                    firstLineBuf.write(ev.payload[k]);
+                }
+                if (nlPos >= 0) {
+                    int afterNl = nlPos;
+                    while (afterNl < ev.payload.length && isNewline(ev.payload[afterNl])) {
+                        afterNl++;
+                    }
+                    tailEvent = ev;
+                    tailCutOffset = afterNl;
+                    break;
+                }
+                fullEvents.add(ev);
+                if (firstLineBuf.size() > 120) {
+                    return;
+                }
+            }
+        }
+
+        if (!started || firstLineBuf.size() == 0) {
+            return;
+        }
+        String firstLine = new String(firstLineBuf.toByteArray(), MIDI_TEXT_CHARSET)
+                .replace("\0", "")
+                .trim();
+        if (!ALL_RIGHTS_RESERVED_LINE.matcher(firstLine).matches()) {
+            return;
+        }
+
+        for (int i = 0; i < fullEvents.size(); i++) {
+            TrackEvent ev = fullEvents.get(i);
+            ev.removed = true;
+            if (ev.metaType == META_LYRIC) {
+                tr.lyricFixes++;
+            } else {
+                tr.textFixes++;
+            }
+        }
+        if (tailEvent != null) {
+            if (tailCutOffset >= tailEvent.payload.length) {
+                tailEvent.removed = true;
+            } else {
+                tailEvent.payload = Arrays.copyOfRange(tailEvent.payload, tailCutOffset, tailEvent.payload.length);
+            }
+            if (tailEvent.metaType == META_LYRIC) {
+                tr.lyricFixes++;
+            } else {
+                tr.textFixes++;
+            }
+        }
+    }
 
     private static final Pattern ENGLISH_CHORD = Pattern.compile(
             "^[A-G]([#b\u266f\u266d])?(\\s*(maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8))?(\\s*(2|4|5|6|7|9|11|13))?"
@@ -2051,5 +2196,542 @@ public final class MidiFixer {
         out.write((int) ((v >>> 8) & 0xFF));
         out.write((int) ((v >>> 16) & 0xFF));
         out.write((int) ((v >>> 24) & 0xFF));
+    }
+
+    // --- Advanced Syllable-to-Note Editor APIs ---
+
+    public static final class MidiNote {
+        public final int trackIndex;
+        public final int channel;
+        public final int pitch;
+        public final int velocity;
+        public final long startTick;
+        public final long endTick;
+
+        public MidiNote(int trackIndex, int channel, int pitch, int velocity, long startTick, long endTick) {
+            this.trackIndex = trackIndex;
+            this.channel = channel;
+            this.pitch = pitch;
+            this.velocity = velocity;
+            this.startTick = startTick;
+            this.endTick = endTick;
+        }
+    }
+
+    public static final class MidiTimingInfo {
+        public final int ppqn;
+        public final long totalTicks;
+        public final List<MidiNote> notes;
+        public final int[] channelNoteCounts;
+
+        public MidiTimingInfo(int ppqn, long totalTicks, List<MidiNote> notes, int[] channelNoteCounts) {
+            this.ppqn = ppqn;
+            this.totalTicks = totalTicks;
+            this.notes = notes;
+            this.channelNoteCounts = channelNoteCounts;
+        }
+    }
+
+    public static final class SyllableMove {
+        public final int trackIndex;
+        public final int eventIndex;
+        public final long newTick;
+        public final byte[] newPayload;
+
+        public SyllableMove(int trackIndex, int eventIndex, long newTick, byte[] newPayload) {
+            this.trackIndex = trackIndex;
+            this.eventIndex = eventIndex;
+            this.newTick = newTick;
+            this.newPayload = newPayload;
+        }
+    }
+
+    public static MidiTimingInfo extractMidiNotes(byte[] data) {
+        byte[] smf = unwrapSmfForPreview(data);
+        List<MidiNote> notes = new ArrayList<MidiNote>();
+        int[] counts = new int[16];
+        if (smf == null || smf.length < 14 || !matchesAscii(smf, 0, "MThd")) {
+            return new MidiTimingInfo(480, 0L, notes, counts);
+        }
+        long headerLen = readUInt32BE(smf, 4);
+        if (headerLen < 6 || 8L + headerLen > smf.length) {
+            return new MidiTimingInfo(480, 0L, notes, counts);
+        }
+        int division = ((smf[12] & 0xFF) << 8) | (smf[13] & 0xFF);
+        int ppqn = ((division & 0x8000) == 0 && division > 0) ? division : 480;
+        long maxTick = 0;
+
+        int pos = (int) (8L + headerLen);
+        int trackIndex = 0;
+        while (pos + 8 <= smf.length) {
+            boolean isMTrk = matchesAscii(smf, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(smf, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > smf.length) {
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            if (isMTrk) {
+                long tEnd = collectTrackNotes(smf, payloadStart, payloadStart + chunkLen, trackIndex, notes, counts);
+                if (tEnd > maxTick) {
+                    maxTick = tEnd;
+                }
+                trackIndex++;
+            }
+            pos = payloadStart + chunkLen;
+        }
+
+        Collections.sort(notes, new Comparator<MidiNote>() {
+            @Override
+            public int compare(MidiNote a, MidiNote b) {
+                if (a.startTick != b.startTick) {
+                    return a.startTick < b.startTick ? -1 : 1;
+                }
+                if (a.channel != b.channel) {
+                    return Integer.compare(a.channel, b.channel);
+                }
+                return Integer.compare(a.pitch, b.pitch);
+            }
+        });
+        return new MidiTimingInfo(ppqn, maxTick, notes, counts);
+    }
+
+    private static long collectTrackNotes(byte[] data, int start, int end, int trackIndex,
+                                          List<MidiNote> out, int[] counts) {
+        long[][] openStart = new long[16][128];
+        int[][] openVel = new int[16][128];
+        for (int c = 0; c < 16; c++) {
+            Arrays.fill(openStart[c], -1L);
+        }
+
+        int pos = start;
+        int runningStatus = 0;
+        long tick = 0;
+
+        while (pos < end) {
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                break;
+            }
+            tick += delta.value;
+            pos = delta.nextPos;
+            if (pos >= end) {
+                break;
+            }
+
+            int b = data[pos] & 0xFF;
+            int status;
+            int dataPos;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    break;
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                pos = lenRes.nextPos + (int) lenRes.value;
+                if (metaType == 0x2F) {
+                    break;
+                }
+                continue;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                pos = lenRes.nextPos + (int) lenRes.value;
+                continue;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                status = b;
+                dataPos = pos + 1;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                if (dataPos + dataBytes > end) {
+                    break;
+                }
+                pos = dataPos + dataBytes;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    break;
+                }
+                status = runningStatus;
+                dataPos = pos;
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                if (dataPos + dataBytes > end) {
+                    break;
+                }
+                pos = dataPos + dataBytes;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+                continue;
+            }
+
+            int cmd = status & 0xF0;
+            int ch = status & 0x0F;
+            if (cmd == 0x90) {
+                int pitch = data[dataPos] & 0x7F;
+                int vel = data[dataPos + 1] & 0x7F;
+                if (vel > 0) {
+                    if (openStart[ch][pitch] >= 0) {
+                        out.add(new MidiNote(trackIndex, ch, pitch, openVel[ch][pitch],
+                                openStart[ch][pitch], Math.max(openStart[ch][pitch] + 1, tick)));
+                        counts[ch]++;
+                    }
+                    openStart[ch][pitch] = tick;
+                    openVel[ch][pitch] = vel;
+                } else if (openStart[ch][pitch] >= 0) {
+                    out.add(new MidiNote(trackIndex, ch, pitch, openVel[ch][pitch],
+                            openStart[ch][pitch], Math.max(openStart[ch][pitch] + 1, tick)));
+                    counts[ch]++;
+                    openStart[ch][pitch] = -1L;
+                }
+            } else if (cmd == 0x80) {
+                int pitch = data[dataPos] & 0x7F;
+                if (openStart[ch][pitch] >= 0) {
+                    out.add(new MidiNote(trackIndex, ch, pitch, openVel[ch][pitch],
+                            openStart[ch][pitch], Math.max(openStart[ch][pitch] + 1, tick)));
+                    counts[ch]++;
+                    openStart[ch][pitch] = -1L;
+                }
+            }
+        }
+
+        for (int c = 0; c < 16; c++) {
+            for (int p = 0; p < 128; p++) {
+                if (openStart[c][p] >= 0) {
+                    out.add(new MidiNote(trackIndex, c, p, openVel[c][p],
+                            openStart[c][p], Math.max(openStart[c][p] + 1, tick)));
+                    counts[c]++;
+                }
+            }
+        }
+        return tick;
+    }
+
+    public static byte[] applySyllableRetiming(byte[] data, List<SyllableMove> moves) {
+        if (data == null || moves == null || moves.isEmpty()) {
+            return data;
+        }
+        if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
+            return applyRetimingToRiff(data, moves);
+        }
+        if (matchesAscii(data, 0, "MThd")) {
+            return applyRetimingToSmf(data, moves);
+        }
+        return data;
+    }
+
+    private static byte[] applyRetimingToRiff(byte[] data, List<SyllableMove> moves) {
+        long riffSize = readUInt32LE(data, 4);
+        int riffEnd = (int) Math.min(data.length, 8L + riffSize);
+        if (riffEnd < 12) {
+            return data;
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream(data.length);
+        body.write('R');
+        body.write('M');
+        body.write('I');
+        body.write('D');
+        int pos = 12;
+        while (pos + 8 <= riffEnd) {
+            boolean isData = matchesAscii(data, pos, "data");
+            long chunkLenLong = readUInt32LE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > riffEnd) {
+                body.write(data, pos, riffEnd - pos);
+                pos = riffEnd;
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            int pad = (chunkLen & 1) == 1 && (payloadStart + chunkLen < riffEnd) ? 1 : 0;
+            if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
+                byte[] smf = Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
+                byte[] outSmf = applyRetimingToSmf(smf, moves);
+                body.write(data, pos, 4);
+                writeUInt32LE(body, outSmf.length);
+                body.write(outSmf, 0, outSmf.length);
+                if ((outSmf.length & 1) == 1) {
+                    body.write(0);
+                }
+            } else {
+                body.write(data, pos, 8 + chunkLen + pad);
+            }
+            pos = payloadStart + chunkLen + pad;
+        }
+        if (pos < riffEnd) {
+            body.write(data, pos, riffEnd - pos);
+        }
+        byte[] bodyBytes = body.toByteArray();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(8 + bodyBytes.length + (data.length - riffEnd));
+        out.write('R');
+        out.write('I');
+        out.write('F');
+        out.write('F');
+        writeUInt32LE(out, bodyBytes.length);
+        out.write(bodyBytes, 0, bodyBytes.length);
+        if (riffEnd < data.length) {
+            out.write(data, riffEnd, data.length - riffEnd);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] applyRetimingToSmf(byte[] data, List<SyllableMove> moves) {
+        long headerLen = readUInt32BE(data, 4);
+        if (headerLen < 6 || 8L + headerLen > data.length) {
+            return data;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+        int pos = (int) (8L + headerLen);
+        out.write(data, 0, pos);
+        int trackIndex = 0;
+
+        while (pos + 8 <= data.length) {
+            boolean isMTrk = matchesAscii(data, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > data.length) {
+                out.write(data, pos, data.length - pos);
+                pos = data.length;
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            if (isMTrk) {
+                byte[] newTrack = retimeTrack(data, payloadStart, payloadStart + chunkLen, trackIndex, moves);
+                out.write('M');
+                out.write('T');
+                out.write('r');
+                out.write('k');
+                writeUInt32BE(out, newTrack.length);
+                out.write(newTrack, 0, newTrack.length);
+                trackIndex++;
+            } else {
+                out.write(data, pos, 8 + chunkLen);
+            }
+            pos = payloadStart + chunkLen;
+        }
+        if (pos < data.length) {
+            out.write(data, pos, data.length - pos);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] retimeTrack(byte[] data, int start, int end, int trackIndex, List<SyllableMove> moves) {
+        Map<Integer, SyllableMove> moveMap = new java.util.HashMap<Integer, SyllableMove>();
+        for (int i = 0; i < moves.size(); i++) {
+            SyllableMove m = moves.get(i);
+            if (m.trackIndex == trackIndex) {
+                moveMap.put(Integer.valueOf(m.eventIndex), m);
+            }
+        }
+        if (moveMap.isEmpty()) {
+            return Arrays.copyOfRange(data, start, end);
+        }
+
+        List<EditTrackEvent> events = new ArrayList<EditTrackEvent>();
+        EditTrackEvent eotEvent = null;
+        int pos = start;
+        int runningStatus = 0;
+        long tick = 0;
+        int eventIndex = 0;
+        int unparsedStart = -1;
+        boolean modified = false;
+
+        while (pos < end) {
+            int eventStart = pos;
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                unparsedStart = eventStart;
+                break;
+            }
+            tick += delta.value;
+            pos = delta.nextPos;
+            if (pos >= end) {
+                unparsedStart = eventStart;
+                break;
+            }
+
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                int payloadStart = lenRes.nextPos;
+                int nextPos = payloadStart + (int) lenRes.value;
+
+                EditTrackEvent ev = new EditTrackEvent();
+                ev.tick = tick;
+                ev.origEventIndex = eventIndex;
+                ev.metaType = metaType;
+                ev.isEndOfTrack = (metaType == 0x2F);
+                SyllableMove mv = moveMap.get(Integer.valueOf(eventIndex));
+                if (mv != null && !ev.isEndOfTrack) {
+                    long nt = Math.max(0L, mv.newTick);
+                    if (nt != ev.tick) {
+                        ev.tick = nt;
+                        modified = true;
+                    }
+                    if (mv.newPayload != null) {
+                        ev.isMetaEdit = true;
+                        ev.payload = mv.newPayload;
+                        modified = true;
+                    } else {
+                        ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                    }
+                } else {
+                    ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                }
+                if (ev.isEndOfTrack && eotEvent == null) {
+                    eotEvent = ev;
+                } else {
+                    events.add(ev);
+                }
+                pos = nextPos;
+                eventIndex++;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                EditTrackEvent ev = new EditTrackEvent();
+                ev.tick = tick;
+                ev.origEventIndex = eventIndex;
+                ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                events.add(ev);
+                pos = nextPos;
+                eventIndex++;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                EditTrackEvent ev = new EditTrackEvent();
+                ev.tick = tick;
+                ev.origEventIndex = eventIndex;
+                ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                events.add(ev);
+                pos = nextPos;
+                eventIndex++;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                EditTrackEvent ev = new EditTrackEvent();
+                ev.tick = tick;
+                ev.origEventIndex = eventIndex;
+                ev.impliedStatus = runningStatus;
+                ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                events.add(ev);
+                pos = nextPos;
+                eventIndex++;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    unparsedStart = eventStart;
+                    break;
+                }
+                EditTrackEvent ev = new EditTrackEvent();
+                ev.tick = tick;
+                ev.origEventIndex = eventIndex;
+                ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                events.add(ev);
+                pos = nextPos;
+                eventIndex++;
+            }
+        }
+
+        if (!modified) {
+            return Arrays.copyOfRange(data, start, end);
+        }
+
+        Collections.sort(events, new Comparator<EditTrackEvent>() {
+            @Override
+            public int compare(EditTrackEvent a, EditTrackEvent b) {
+                if (a.tick != b.tick) {
+                    return a.tick < b.tick ? -1 : 1;
+                }
+                return Integer.compare(a.origEventIndex, b.origEventIndex);
+            }
+        });
+
+        long maxTick = 0;
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).tick > maxTick) {
+                maxTick = events.get(i).tick;
+            }
+        }
+        if (eotEvent != null) {
+            if (maxTick > eotEvent.tick) {
+                eotEvent.tick = maxTick;
+            }
+            events.add(eotEvent);
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start + 32);
+        long prevTick = 0;
+        int emittedRunningStatus = 0;
+        for (int i = 0; i < events.size(); i++) {
+            EditTrackEvent ev = events.get(i);
+            long dt = Math.max(0L, ev.tick - prevTick);
+            prevTick = ev.tick;
+            writeVlq(out, dt);
+            if (ev.isMetaEdit) {
+                out.write(0xFF);
+                out.write(ev.metaType);
+                writeVlq(out, ev.payload.length);
+                out.write(ev.payload, 0, ev.payload.length);
+                emittedRunningStatus = 0;
+            } else {
+                if (ev.impliedStatus != 0 && emittedRunningStatus != ev.impliedStatus) {
+                    out.write(ev.impliedStatus);
+                    emittedRunningStatus = ev.impliedStatus;
+                } else if (ev.rawBody.length > 0) {
+                    int b0 = ev.rawBody[0] & 0xFF;
+                    if (b0 >= 0x80 && b0 <= 0xEF) {
+                        emittedRunningStatus = b0;
+                    } else if (b0 == 0xF0 || b0 == 0xF7 || (b0 >= 0xF1 && b0 <= 0xF6) || b0 == 0xFF) {
+                        emittedRunningStatus = 0;
+                    }
+                }
+                out.write(ev.rawBody, 0, ev.rawBody.length);
+            }
+        }
+        if (unparsedStart >= 0 && unparsedStart < end) {
+            out.write(data, unparsedStart, end - unparsedStart);
+        }
+        return out.toByteArray();
     }
 }

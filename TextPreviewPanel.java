@@ -46,7 +46,7 @@ import javax.swing.text.StyledDocument;
 public class TextPreviewPanel extends JPanel {
 
     public interface SaveHandler {
-        void onSaveEditedMidi(Path file, byte[] editedMidiBytes);
+        boolean onSaveEditedMidi(Path file, byte[] editedMidiBytes);
     }
 
     private static final String PLACEHOLDER = "Seleziona un file nella tabella dei risultati (o scegli un singolo file) per vedere l'anteprima del testo.";
@@ -55,6 +55,7 @@ public class TextPreviewPanel extends JPanel {
     private final JCheckBox chkShowChords = new JCheckBox("Mostra accordi", false);
     private final JCheckBox chkMarkers = new JCheckBox("Mostra [0D]/[0A]", false);
     private final JCheckBox chkWrap = new JCheckBox("A capo automatico", false);
+    private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
     private final JButton btnSaveEdits = new JButton("Salva modifiche");
 
     private final JTextArea beforeArea = new JTextArea();
@@ -235,6 +236,8 @@ public class TextPreviewPanel extends JPanel {
         chkShowChords.setToolTipText("Mostra o nasconde gli eventi accordi (nascosti di default)");
         chkMarkers.setToolTipText("Mostra [0D] e [0A] prima di ogni ritorno a capo (sola lettura)");
         chkWrap.setToolTipText("Attiva o disattiva l'andata a capo automatica per le righe lunghe");
+        btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
+        btnNoteEditor.setEnabled(false);
         btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
         btnSaveEdits.setEnabled(false);
 
@@ -247,11 +250,13 @@ public class TextPreviewPanel extends JPanel {
             afterPane.revalidate();
             rightScroll.revalidate();
         });
+        btnNoteEditor.addActionListener(e -> openNoteEditor());
         btnSaveEdits.addActionListener(e -> triggerSave());
 
         controls.add(chkShowChords);
         controls.add(chkMarkers);
         controls.add(chkWrap);
+        controls.add(btnNoteEditor);
         controls.add(btnSaveEdits);
         topBar.add(controls, BorderLayout.EAST);
 
@@ -308,6 +313,7 @@ public class TextPreviewPanel extends JPanel {
         eventSpans.clear();
         removedEventKeys.clear();
         dirty = false;
+        btnNoteEditor.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -334,6 +340,7 @@ public class TextPreviewPanel extends JPanel {
         eventSpans.clear();
         removedEventKeys.clear();
         dirty = false;
+        btnNoteEditor.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -359,10 +366,47 @@ public class TextPreviewPanel extends JPanel {
         this.currentFile = file;
         this.currentPreview = data;
         this.dirty = false;
+        btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
         refreshText();
+    }
+
+    private void openNoteEditor() {
+        if (currentPreview == null || currentPreview.baseAfterBytes == null || currentFile == null) {
+            return;
+        }
+        if (dirty) {
+            int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "Ci sono modifiche di testo non salvate nel pannello Dopo.\n"
+                            + "Salvando dall'editor sillabe/note queste modifiche andranno perse.\n"
+                            + "Vuoi aprire comunque l'editor sull'ultima versione salvata?",
+                    "Editor sillabe / note",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (choice != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+        String name = (currentFile.getFileName() != null) ? currentFile.getFileName().toString() : "MIDI";
+        java.awt.Window owner = SwingUtilities.getWindowAncestor(this);
+        SyllableNoteEditorDialog dlg = new SyllableNoteEditorDialog(
+                owner,
+                name,
+                currentPreview.baseAfterBytes,
+                new MidiFixer.Options(),
+                new SyllableNoteEditorDialog.SaveCallback() {
+                    @Override
+                    public boolean onSave(byte[] updatedMidiBytes) {
+                        if (saveHandler != null && currentFile != null) {
+                            return saveHandler.onSaveEditedMidi(currentFile, updatedMidiBytes);
+                        }
+                        return false;
+                    }
+                });
+        dlg.setVisible(true);
     }
 
     private void refreshText() {

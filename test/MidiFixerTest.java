@@ -40,6 +40,8 @@ public class MidiFixerTest {
         testSpacedChordsAndCrossEventCollapse();
         testAutoConvertFormat1ToFormat0();
         testFormat0PreservesMidiPortAndSkipsTruncatedMerge();
+        testStripAllRightsReservedFirstLine();
+        testExtractMidiNotesAndSyllableRetiming();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -807,6 +809,103 @@ public class MidiFixerTest {
         int tl = truncRes.outputBytes.length;
         assertEquals((int) 0x90, truncRes.outputBytes[tl - 2] & 0xFF, "truncated track byte preserved");
         assertEquals(60, truncRes.outputBytes[tl - 1] & 0xFF, "truncated track tail preserved");
+        passed++;
+    }
+
+    private static void testStripAllRightsReservedFirstLine() throws Exception {
+        // 1. Split across multiple Lyric events (exact Bersani - Cattiva.kar pattern)
+        byte[] splitSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "All ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "rights".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, " re".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "served ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(400, 0x05, "\"Cattiva\"".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData splitPrev = MidiFixer.buildPreview(splitSmf, new MidiFixer.Options());
+        assertEquals("\"Cattiva\"", splitPrev.afterText, "multi-event All rights reserved stripped");
+        assertTrue(splitPrev.fixResult.modified() && splitPrev.fixResult.totalFixes() > 0, "marked modified");
+        // Verify timing preserved: "Cattiva" stays at tick 400
+        assertEquals(400L, splitPrev.afterEvents.get(0).tick, "delta timing preserved after stripping first line");
+
+        // 2. Singular "All right reserved" inline in single event
+        byte[] inlineSmf = buildSmf(buildTrack(
+                metaEvent(10, 0x05, "ALL RIGHT RESERVED.\r\nPrima riga".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData inlinePrev = MidiFixer.buildPreview(inlineSmf, new MidiFixer.Options());
+        assertEquals("Prima riga", inlinePrev.afterText, "inline All right reserved stripped");
+
+        // 3. On second line (not first line) -> must NOT be stripped
+        byte[] secondLineSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Titolo\rAll rights reserved".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData secondPrev = MidiFixer.buildPreview(secondLineSmf, new MidiFixer.Options());
+        assertEquals("Titolo\nAll rights reserved", secondPrev.afterText, "non-first line kept");
+
+        // 4. Accented letters around notice -> must NOT be stripped
+        byte[] accentedSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "\u00c8 All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData accentedPrev = MidiFixer.buildPreview(accentedSmf, new MidiFixer.Options());
+        assertEquals("\u00c8 All rights reserved\nRiga 2", accentedPrev.afterText, "accented line kept");
+
+        // 5. Earlier line in disabled Text channel prevents stripping later Lyric notice
+        byte[] disabledEarlierSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "Titolo iniziale\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options lyricOnly = new MidiFixer.Options();
+        lyricOnly.fixText = false;
+        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledEarlierSmf, lyricOnly);
+        assertEquals(0, disabledRes.lyricFixes, "later lyric notice kept when disabled text precedes it");
+        passed++;
+    }
+
+    private static void testExtractMidiNotesAndSyllableRetiming() throws Exception {
+        // Melody on Ch 4 (status 0x93) with running status, plus two mismatched syllables
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(90, 0x05, "Ci".getBytes(StandardCharsets.ISO_8859_1)),      // tick 90 (eventIndex 0)
+                rawEvent(30, new byte[]{(byte) 0x93, 60, 100}),                     // tick 120 C4 On
+                metaEvent(80, 0x05, "ao".getBytes(StandardCharsets.ISO_8859_1)),    // tick 200 (eventIndex 2)
+                rawEvent(40, new byte[]{(byte) 0x93, 60, 0}),                       // tick 240 C4 Off
+                rawEvent(0, new byte[]{64, 100}),                                   // tick 240 E4 On (running status!)
+                rawEvent(120, new byte[]{64, 0}),                                   // tick 360 E4 Off (running status!)
+                rawEvent(0, new byte[]{67, 100}),                                   // tick 360 G4 On (running status!)
+                rawEvent(120, new byte[]{67, 0}),                                   // tick 480 G4 Off (running status!)
+                endOfTrack(0)
+        ));
+
+        MidiFixer.MidiTimingInfo info = MidiFixer.extractMidiNotes(smf);
+        assertEquals(120, info.ppqn, "ppqn extracted");
+        assertEquals(3, info.channelNoteCounts[3], "3 notes on channel 4 (index 3)");
+        assertEquals(3, info.notes.size(), "total 3 notes");
+        assertEquals(60, info.notes.get(0).pitch, "first note C4");
+        assertEquals(120L, info.notes.get(0).startTick, "C4 start tick");
+        assertEquals(240L, info.notes.get(0).endTick, "C4 end tick");
+        assertEquals(360L, info.notes.get(2).startTick, "G4 start tick");
+
+        // Snap "Ci" (event 0) -> 120 (C4) and "ao" (event 2) -> 360 (G4, crossing running-status notes!)
+        java.util.List<MidiFixer.SyllableMove> moves = new java.util.ArrayList<MidiFixer.SyllableMove>();
+        moves.add(new MidiFixer.SyllableMove(0, 0, 120L, null));
+        moves.add(new MidiFixer.SyllableMove(0, 2, 360L, null));
+        byte[] retimed = MidiFixer.applySyllableRetiming(smf, moves);
+
+        // Verify valid MIDI + exact note ticks + exact new syllable ticks
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(retimed));
+        assertEquals(1, seq.getTracks().length, "single track");
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(retimed, new MidiFixer.Options());
+        assertEquals(2, prev.afterEvents.size(), "2 syllable events preserved");
+        assertEquals(120L, prev.afterEvents.get(0).tick, "Ci snapped to C4 tick 120");
+        assertEquals(360L, prev.afterEvents.get(1).tick, "ao snapped to G4 tick 360");
+        MidiFixer.MidiTimingInfo afterInfo = MidiFixer.extractMidiNotes(retimed);
+        assertEquals(3, afterInfo.notes.size(), "all 3 notes intact after retiming across running status");
+        assertEquals(240L, afterInfo.notes.get(1).startTick, "E4 start tick intact");
+        assertEquals(360L, afterInfo.notes.get(2).startTick, "G4 start tick intact");
         passed++;
     }
 
