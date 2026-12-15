@@ -21,6 +21,7 @@ import java.util.Set;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -64,6 +65,15 @@ public class MidiNewlineFixer extends JFrame {
     private int lastMaxChars = 36;
     private int lastGapMs = 1200;
     private boolean revertingSpinner = false;
+    private final JComboBox<String> cmbInputSource = new JComboBox<String>(new String[]{
+            "Auto (WORDBOX -> Lyrics -> Text)", "WORDBOX", "Lyrics (FF 05)", "Text (FF 01)"
+    });
+    private final JComboBox<String> cmbOutputFormat = new JComboBox<String>(new String[]{
+            "Mantieni sorgente", "Lyrics (FF 05)", "Text (FF 01)", "WORDBOX"
+    });
+    private int lastInputSourceIdx = 0;
+    private int lastOutputFormatIdx = 0;
+    private boolean revertingCombo = false;
 
     private final JButton btnBrowseFile = new JButton("File...");
     private final JButton btnBrowseDir = new JButton("Cartella...");
@@ -229,6 +239,14 @@ public class MidiNewlineFixer extends JFrame {
         spnMaxChars.setEnabled(false);
         spnGapMs.setEnabled(false);
 
+        JPanel formatRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        cmbInputSource.setToolTipText("Sorgente testo karaoke da usare in input (in Auto: WORDBOX tranne solo '?', poi Lyrics FF 05, poi Text FF 01)");
+        cmbOutputFormat.setToolTipText("Formato testo da salvare nel MIDI di output (gli altri formati testo karaoke presenti vengono eliminati)");
+        formatRow.add(new JLabel("Input testo:"));
+        formatRow.add(cmbInputSource);
+        formatRow.add(new JLabel("Output testo:"));
+        formatRow.add(cmbOutputFormat);
+
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
         metaRow.add(chkLyric);
@@ -250,10 +268,12 @@ public class MidiNewlineFixer extends JFrame {
         fileRow.add(extField);
 
         c.gridx = 0; c.gridy = 0; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
-        p.add(metaRow, c);
+        p.add(formatRow, c);
         c.gridy = 1;
-        p.add(autoNlRow, c);
+        p.add(metaRow, c);
         c.gridy = 2;
+        p.add(autoNlRow, c);
+        c.gridy = 3;
         p.add(fileRow, c);
 
         return p;
@@ -334,6 +354,42 @@ public class MidiNewlineFixer extends JFrame {
         chkLyric.addActionListener(refreshPreviewListener);
         chkText.addActionListener(refreshPreviewListener);
         chkCrossEvent.addActionListener(refreshPreviewListener);
+        cmbInputSource.addActionListener(e -> {
+            if (revertingCombo) {
+                return;
+            }
+            if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
+                revertingCombo = true;
+                try {
+                    cmbInputSource.setSelectedIndex(lastInputSourceIdx);
+                } finally {
+                    revertingCombo = false;
+                }
+                return;
+            }
+            lastInputSourceIdx = cmbInputSource.getSelectedIndex();
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry, true);
+            }
+        });
+        cmbOutputFormat.addActionListener(e -> {
+            if (revertingCombo) {
+                return;
+            }
+            if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
+                revertingCombo = true;
+                try {
+                    cmbOutputFormat.setSelectedIndex(lastOutputFormatIdx);
+                } finally {
+                    revertingCombo = false;
+                }
+                return;
+            }
+            lastOutputFormatIdx = cmbOutputFormat.getSelectedIndex();
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry, true);
+            }
+        });
         chkAutoNewline.addActionListener(e -> {
             if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
                 chkAutoNewline.setSelected(!chkAutoNewline.isSelected());
@@ -445,9 +501,10 @@ public class MidiNewlineFixer extends JFrame {
                     APP_TITLE, JOptionPane.WARNING_MESSAGE);
             return;
         }
-        if (!chkLyric.isSelected() && !chkText.isSelected()) {
+        if (!chkLyric.isSelected() && !chkText.isSelected()
+                && selectedInputSource() != MidiFixer.InputLyricSource.WORDBOX) {
             JOptionPane.showMessageDialog(this,
-                    "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01).",
+                    "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01), oppure seleziona WORDBOX in Input testo.",
                     APP_TITLE, JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -618,6 +675,22 @@ public class MidiNewlineFixer extends JFrame {
         activeWorker.execute();
     }
 
+    private MidiFixer.InputLyricSource selectedInputSource() {
+        int idx = cmbInputSource.getSelectedIndex();
+        if (idx == 1) return MidiFixer.InputLyricSource.WORDBOX;
+        if (idx == 2) return MidiFixer.InputLyricSource.LYRIC;
+        if (idx == 3) return MidiFixer.InputLyricSource.TEXT;
+        return MidiFixer.InputLyricSource.AUTO;
+    }
+
+    private MidiFixer.OutputLyricFormat selectedOutputFormat() {
+        int idx = cmbOutputFormat.getSelectedIndex();
+        if (idx == 1) return MidiFixer.OutputLyricFormat.LYRIC;
+        if (idx == 2) return MidiFixer.OutputLyricFormat.TEXT;
+        if (idx == 3) return MidiFixer.OutputLyricFormat.WORDBOX;
+        return MidiFixer.OutputLyricFormat.KEEP;
+    }
+
     private MidiFixer.Options buildCurrentOptions(boolean dryRun) {
         MidiFixer.Options options = new MidiFixer.Options();
         options.targetByte = MidiFixer.CR;
@@ -629,6 +702,8 @@ public class MidiNewlineFixer extends JFrame {
         options.autoInsertNewlines = chkAutoNewline.isSelected();
         options.autoNewlineMaxChars = ((Number) spnMaxChars.getValue()).intValue();
         options.autoNewlineGapMs = ((Number) spnGapMs.getValue()).intValue();
+        options.inputSource = selectedInputSource();
+        options.outputFormat = selectedOutputFormat();
         options.dryRun = dryRun;
         options.createBackup = chkBackup.isSelected();
         return options;
@@ -695,8 +770,9 @@ public class MidiNewlineFixer extends JFrame {
         }
         Path file = entry.inputFile;
         previewedEntry = entry;
-        if (!chkLyric.isSelected() && !chkText.isSelected()) {
-            previewPanel.showError(file, "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01).");
+        if (!chkLyric.isSelected() && !chkText.isSelected()
+                && selectedInputSource() != MidiFixer.InputLyricSource.WORDBOX) {
+            previewPanel.showError(file, "Attiva almeno uno tra Lyric (FF 05) e Text (FF 01), oppure seleziona WORDBOX.");
             return;
         }
         MidiFixer.Options options = buildCurrentOptions(true);
@@ -733,6 +809,8 @@ public class MidiNewlineFixer extends JFrame {
         chkAutoNewline.setEnabled(!busy);
         spnMaxChars.setEnabled(!busy && chkAutoNewline.isSelected());
         spnGapMs.setEnabled(!busy && chkAutoNewline.isSelected());
+        cmbInputSource.setEnabled(!busy);
+        cmbOutputFormat.setEnabled(!busy);
     }
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {

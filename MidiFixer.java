@@ -40,6 +40,21 @@ public final class MidiFixer {
 
     public static final int META_TEXT = 0x01;
     public static final int META_LYRIC = 0x05;
+    public static final int META_WORDBOX = 0x105;
+
+    public enum InputLyricSource {
+        AUTO,
+        WORDBOX,
+        LYRIC,
+        TEXT
+    }
+
+    public enum OutputLyricFormat {
+        KEEP,
+        LYRIC,
+        TEXT,
+        WORDBOX
+    }
 
     public static final class Options {
         public byte targetByte = CR;
@@ -52,6 +67,8 @@ public final class MidiFixer {
         public boolean autoInsertNewlines = false;
         public int autoNewlineMaxChars = 36;
         public int autoNewlineGapMs = 1200;
+        public InputLyricSource inputSource = InputLyricSource.AUTO;
+        public OutputLyricFormat outputFormat = OutputLyricFormat.KEEP;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -67,6 +84,8 @@ public final class MidiFixer {
             o.autoInsertNewlines = this.autoInsertNewlines;
             o.autoNewlineMaxChars = this.autoNewlineMaxChars;
             o.autoNewlineGapMs = this.autoNewlineGapMs;
+            o.inputSource = this.inputSource;
+            o.outputFormat = this.outputFormat;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -628,7 +647,580 @@ public final class MidiFixer {
         byte[] newTrackBytes;
     }
 
+    private static final class TrackSourceInfo {
+        boolean hasAnyWordBox;
+        boolean hasValidWordBox;
+        boolean hasLyric;
+        boolean hasText;
+    }
+
+    public static boolean isWordBoxLyricSysEx(byte[] data, int payloadStart, int payloadLen) {
+        if (data == null || payloadLen < 6 || payloadStart < 0 || payloadStart + payloadLen > data.length) {
+            return false;
+        }
+        if ((data[payloadStart] & 0xFF) != 0x00
+                || (data[payloadStart + 1] & 0xFF) != 0x20
+                || (data[payloadStart + 2] & 0xFF) != 0x24
+                || (data[payloadStart + 3] & 0xFF) != 0x00) {
+            return false;
+        }
+        int cmd = data[payloadStart + 4] & 0xFF;
+        return cmd >= 0x04 && cmd <= 0x07;
+    }
+
+    private static boolean isWordBoxControlSysEx(byte[] data, int payloadStart, int payloadLen) {
+        if (data == null || payloadLen < 5 || payloadStart < 0 || payloadStart + payloadLen > data.length) {
+            return false;
+        }
+        if ((data[payloadStart] & 0xFF) != 0x00
+                || (data[payloadStart + 1] & 0xFF) != 0x20
+                || (data[payloadStart + 2] & 0xFF) != 0x24
+                || (data[payloadStart + 3] & 0xFF) != 0x00) {
+            return false;
+        }
+        int cmd = data[payloadStart + 4] & 0xFF;
+        // Preserve 0x01 (WordBox chords); drop display/page/cursor lyric control commands
+        return cmd == 0x00 || cmd == 0x03 || (cmd >= 0x04 && cmd <= 0x09) || cmd == 0x44;
+    }
+
+    private static byte[] extractWordBoxTextBytes(byte[] data, int payloadStart, int payloadLen) {
+        int textStart = payloadStart + 5;
+        int textEnd = payloadStart + payloadLen;
+        if (textEnd > textStart && (data[textEnd - 1] & 0xFF) == 0xF7) {
+            textEnd--;
+        }
+        if (textEnd <= textStart) {
+            return new byte[0];
+        }
+        return Arrays.copyOfRange(data, textStart, textEnd);
+    }
+
+    public static boolean isOnlyQuestionMarks(byte[] text) {
+        if (text == null || text.length == 0) {
+            return true;
+        }
+        for (int i = 0; i < text.length; i++) {
+            int b = text[i] & 0xFF;
+            if (b != '?' && b != ' ' && b != '\t' && b != 0x00 && b != 0x0D && b != 0x0A) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSoftKaraokeMetadata(int metaType, byte[] payload) {
+        if (metaType != META_TEXT || payload == null || payload.length < 2) {
+            return false;
+        }
+        String text = new String(payload, MIDI_TEXT_CHARSET).trim();
+        return text.length() >= 2 && text.charAt(0) == '@' && Character.isLetter(text.charAt(1));
+    }
+
+    private static TrackSourceInfo detectTrackSources(byte[] data, int start, int end) {
+        TrackSourceInfo info = new TrackSourceInfo();
+        int pos = start;
+        int runningStatus = 0;
+        String trackName = null;
+        List<byte[]> textPayloads = new ArrayList<byte[]>();
+
+        while (pos < end) {
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                break;
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                break;
+            }
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    break;
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                int payloadStart = lenRes.nextPos;
+                int nextPos = payloadStart + (int) lenRes.value;
+                if (metaType == 0x03 && trackName == null) {
+                    trackName = new String(data, payloadStart, nextPos - payloadStart, MIDI_TEXT_CHARSET).trim();
+                } else if (metaType == META_LYRIC) {
+                    byte[] pay = Arrays.copyOfRange(data, payloadStart, nextPos);
+                    if (!isChordEvent(trackName, metaType, pay, false)) {
+                        info.hasLyric = true;
+                    }
+                } else if (metaType == META_TEXT) {
+                    byte[] pay = Arrays.copyOfRange(data, payloadStart, nextPos);
+                    if (!isSoftKaraokeMetadata(metaType, pay) && !isChordEvent(trackName, metaType, pay, false)) {
+                        textPayloads.add(pay);
+                    }
+                }
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
+                    info.hasAnyWordBox = true;
+                    byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    if (!isOnlyQuestionMarks(wbText)) {
+                        info.hasValidWordBox = true;
+                    }
+                }
+                pos = payloadStart + payloadLen;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    break;
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                if (pos + dataBytes > end) {
+                    break;
+                }
+                pos += dataBytes;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            }
+        }
+
+        // If Lyrics exist, check whether FF 01 is purely a chord track (like Bersani - Cattiva.kar)
+        if (!textPayloads.isEmpty()) {
+            boolean textIsOnlyChords = false;
+            if (info.hasLyric || info.hasValidWordBox) {
+                int nonSingleChordText = 0;
+                for (int i = 0; i < textPayloads.size(); i++) {
+                    if (hasVisibleText(textPayloads.get(i))
+                            && !isChordEvent(trackName, META_TEXT, textPayloads.get(i), true)) {
+                        nonSingleChordText++;
+                    }
+                }
+                if (nonSingleChordText == 0) {
+                    textIsOnlyChords = true;
+                }
+            }
+            if (!textIsOnlyChords) {
+                info.hasText = true;
+            }
+        }
+        return info;
+    }
+
+    private static InputLyricSource resolveInputSource(Options options, TrackSourceInfo info) {
+        InputLyricSource req = (options != null && options.inputSource != null)
+                ? options.inputSource : InputLyricSource.AUTO;
+        if (req == InputLyricSource.WORDBOX) {
+            return info.hasValidWordBox ? InputLyricSource.WORDBOX : null;
+        }
+        if (req == InputLyricSource.LYRIC) {
+            return (options.fixLyric && info.hasLyric) ? InputLyricSource.LYRIC : null;
+        }
+        if (req == InputLyricSource.TEXT) {
+            return (options.fixText && info.hasText) ? InputLyricSource.TEXT : null;
+        }
+        // AUTO priority: WORDBOX (excluding '?' only) -> LYRIC (FF 05) -> TEXT (FF 01)
+        if (info.hasValidWordBox) {
+            return InputLyricSource.WORDBOX;
+        }
+        if (options.fixLyric && info.hasLyric) {
+            return InputLyricSource.LYRIC;
+        }
+        if (options.fixText && info.hasText) {
+            return InputLyricSource.TEXT;
+        }
+        return null;
+    }
+
+    private static OutputLyricFormat resolveOutputFormat(Options options, InputLyricSource resolvedInput) {
+        if (resolvedInput == null) {
+            return null;
+        }
+        OutputLyricFormat req = (options != null && options.outputFormat != null)
+                ? options.outputFormat : OutputLyricFormat.KEEP;
+        if (req != OutputLyricFormat.KEEP) {
+            return req;
+        }
+        if (resolvedInput == InputLyricSource.WORDBOX) {
+            return OutputLyricFormat.WORDBOX;
+        }
+        if (resolvedInput == InputLyricSource.TEXT) {
+            return OutputLyricFormat.TEXT;
+        }
+        return OutputLyricFormat.LYRIC;
+    }
+
+    private static byte[] normalizeTrackSourcesForFix(byte[] data, int start, int end,
+                                                      InputLyricSource resolvedIn,
+                                                      OutputLyricFormat resolvedOut,
+                                                      int targetMetaType) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start + 32);
+        int pos = start;
+        int runningStatus = 0;
+        int emittedRunningStatus = 0;
+        long pendingDelta = 0;
+        String trackName = null;
+        boolean textIsPureChords = false;
+        if (resolvedIn == InputLyricSource.LYRIC || resolvedIn == InputLyricSource.WORDBOX) {
+            // Check if FF 01 is purely chords so we never accidentally remove single-letter chords
+            TrackSourceInfo check = detectTrackSources(data, start, end);
+            textIsPureChords = !check.hasText;
+        }
+
+        while (pos < end) {
+            int eventStart = pos;
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                if (pendingDelta > 0) {
+                    // Best effort: preserve unparsed tail verbatim
+                }
+                out.write(data, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                out.write(data, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            long curDelta = delta.value + pendingDelta;
+
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int metaType = data[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int payloadStart = lenRes.nextPos;
+                int nextPos = payloadStart + (int) lenRes.value;
+                if (metaType == 0x03 && trackName == null) {
+                    trackName = new String(data, payloadStart, nextPos - payloadStart, MIDI_TEXT_CHARSET).trim();
+                }
+
+                boolean isLyricEv = (metaType == META_LYRIC);
+                boolean isTextEv = (metaType == META_TEXT);
+                if (isLyricEv || isTextEv) {
+                    byte[] pay = Arrays.copyOfRange(data, payloadStart, nextPos);
+                    boolean isChord = isChordEvent(trackName, metaType, pay, textIsPureChords && isTextEv);
+                    boolean isMetaHeader = isSoftKaraokeMetadata(metaType, pay);
+                    if (!isChord && !isMetaHeader) {
+                        boolean keep = (isLyricEv && resolvedIn == InputLyricSource.LYRIC)
+                                || (isTextEv && resolvedIn == InputLyricSource.TEXT);
+                        if (!keep) {
+                            pendingDelta = curDelta;
+                            pos = nextPos;
+                            continue;
+                        }
+                        // Emit converted to targetMetaType
+                        writeVlq(out, curDelta);
+                        out.write(0xFF);
+                        out.write(targetMetaType);
+                        writeVlq(out, pay.length);
+                        out.write(pay, 0, pay.length);
+                        emittedRunningStatus = 0;
+                        pendingDelta = 0;
+                        pos = nextPos;
+                        continue;
+                    }
+                }
+                writeVlq(out, curDelta);
+                out.write(data, pos, nextPos - pos);
+                emittedRunningStatus = 0;
+                pendingDelta = 0;
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                int nextPos = payloadStart + payloadLen;
+
+                if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
+                    if (resolvedIn == InputLyricSource.WORDBOX) {
+                        byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                        if (wbText.length > 0 && !isOnlyQuestionMarks(wbText)) {
+                            writeVlq(out, curDelta);
+                            out.write(0xFF);
+                            out.write(targetMetaType);
+                            writeVlq(out, wbText.length);
+                            out.write(wbText, 0, wbText.length);
+                            emittedRunningStatus = 0;
+                            pendingDelta = 0;
+                            pos = nextPos;
+                            continue;
+                        }
+                    }
+                    // Drop non-selected or empty/'?' WordBox lyric SysEx
+                    pendingDelta = curDelta;
+                    pos = nextPos;
+                    continue;
+                }
+                if (b == 0xF0 && resolvedOut != OutputLyricFormat.WORDBOX
+                        && isWordBoxControlSysEx(data, payloadStart, payloadLen)) {
+                    pendingDelta = curDelta;
+                    pos = nextPos;
+                    continue;
+                }
+
+                writeVlq(out, curDelta);
+                out.write(data, pos, nextPos - pos);
+                emittedRunningStatus = 0;
+                pendingDelta = 0;
+                pos = nextPos;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, curDelta);
+                out.write(data, pos, nextPos - pos);
+                emittedRunningStatus = b;
+                pendingDelta = 0;
+                pos = nextPos;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, curDelta);
+                if (emittedRunningStatus != runningStatus) {
+                    out.write(runningStatus);
+                    emittedRunningStatus = runningStatus;
+                }
+                out.write(data, pos, nextPos - pos);
+                pendingDelta = 0;
+                pos = nextPos;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, curDelta);
+                out.write(data, pos, nextPos - pos);
+                if (b < 0xF8) {
+                    emittedRunningStatus = 0;
+                }
+                pendingDelta = 0;
+                pos = nextPos;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] convertMetaLyricsToWordBox(byte[] trackBytes, int sourceMetaType) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(trackBytes.length + 64);
+        int pos = 0;
+        int end = trackBytes.length;
+        int runningStatus = 0;
+        int emittedRunningStatus = 0;
+        int wbSlot = 0;
+
+        while (pos < end) {
+            int eventStart = pos;
+            VlqResult delta = readVlq(trackBytes, pos, end);
+            if (!delta.ok) {
+                out.write(trackBytes, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                out.write(trackBytes, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            int b = trackBytes[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int metaType = trackBytes[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(trackBytes, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                int nextPos = payloadStart + payloadLen;
+                if (metaType == sourceMetaType) {
+                    byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
+                    if (!isSoftKaraokeMetadata(metaType, pay) && !isChordEvent(null, metaType, pay, false)) {
+                        int cmd = 0x04 + (wbSlot % 4);
+                        wbSlot++;
+                        writeVlq(out, delta.value);
+                        out.write(0xF0);
+                        writeVlq(out, 5 + pay.length + 1);
+                        out.write(0x00);
+                        out.write(0x20);
+                        out.write(0x24);
+                        out.write(0x00);
+                        out.write(cmd);
+                        out.write(pay, 0, pay.length);
+                        out.write(0xF7);
+                        emittedRunningStatus = 0;
+                        pos = nextPos;
+                        continue;
+                    }
+                }
+                writeVlq(out, delta.value);
+                out.write(trackBytes, pos, nextPos - pos);
+                emittedRunningStatus = 0;
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(trackBytes, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                writeVlq(out, delta.value);
+                out.write(trackBytes, pos, nextPos - pos);
+                emittedRunningStatus = 0;
+                pos = nextPos;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, delta.value);
+                out.write(trackBytes, pos, nextPos - pos);
+                emittedRunningStatus = b;
+                pos = nextPos;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, delta.value);
+                if (emittedRunningStatus != runningStatus) {
+                    out.write(runningStatus);
+                    emittedRunningStatus = runningStatus;
+                }
+                out.write(trackBytes, pos, nextPos - pos);
+                pos = nextPos;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(trackBytes, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                writeVlq(out, delta.value);
+                out.write(trackBytes, pos, nextPos - pos);
+                if (b < 0xF8) {
+                    emittedRunningStatus = 0;
+                }
+                pos = nextPos;
+            }
+        }
+        return out.toByteArray();
+    }
+
     private static TrackResult fixTrack(byte[] data, int start, int end, Options options, int division) {
+        TrackSourceInfo srcInfo = detectTrackSources(data, start, end);
+        InputLyricSource resolvedIn = resolveInputSource(options, srcInfo);
+        OutputLyricFormat resolvedOut = resolveOutputFormat(options, resolvedIn);
+
+        if (resolvedIn == null) {
+            return new TrackResult();
+        }
+
+        boolean hasOtherSources = (resolvedIn != InputLyricSource.WORDBOX && srcInfo.hasAnyWordBox)
+                || (resolvedIn != InputLyricSource.LYRIC && srcInfo.hasLyric)
+                || (resolvedIn != InputLyricSource.TEXT && srcInfo.hasText);
+        boolean formatChanges = (resolvedIn == InputLyricSource.WORDBOX && resolvedOut != OutputLyricFormat.WORDBOX)
+                || (resolvedIn == InputLyricSource.LYRIC && resolvedOut != OutputLyricFormat.LYRIC)
+                || (resolvedIn == InputLyricSource.TEXT && resolvedOut != OutputLyricFormat.TEXT);
+
+        if (resolvedIn == InputLyricSource.WORDBOX || hasOtherSources || formatChanges) {
+            int targetMetaType = (resolvedOut == OutputLyricFormat.TEXT) ? META_TEXT : META_LYRIC;
+            byte[] normalized = normalizeTrackSourcesForFix(data, start, end, resolvedIn, resolvedOut, targetMetaType);
+            Options eff = options.copy();
+            eff.fixLyric = (targetMetaType == META_LYRIC);
+            eff.fixText = (targetMetaType == META_TEXT);
+            TrackResult inner = fixTrackCore(normalized, 0, normalized.length, eff, division);
+            byte[] afterFix = inner.modified ? inner.newTrackBytes : normalized;
+            if (resolvedOut == OutputLyricFormat.WORDBOX) {
+                afterFix = convertMetaLyricsToWordBox(afterFix, targetMetaType);
+            }
+            byte[] origSlice = Arrays.copyOfRange(data, start, end);
+            if (!Arrays.equals(origSlice, afterFix)) {
+                inner.modified = true;
+                inner.newTrackBytes = afterFix;
+                if (inner.lyricFixes == 0 && inner.textFixes == 0 && inner.crossEventFixes == 0) {
+                    if (resolvedOut == OutputLyricFormat.TEXT) {
+                        inner.textFixes = 1;
+                    } else {
+                        inner.lyricFixes = 1;
+                    }
+                }
+            } else {
+                inner.modified = false;
+                inner.newTrackBytes = null;
+            }
+            return inner;
+        }
+
+        Options eff = options.copy();
+        eff.fixLyric = (resolvedIn == InputLyricSource.LYRIC);
+        eff.fixText = (resolvedIn == InputLyricSource.TEXT);
+        return fixTrackCore(data, start, end, eff, division);
+    }
+
+    private static TrackResult fixTrackCore(byte[] data, int start, int end, Options options, int division) {
         TrackResult tr = new TrackResult();
         List<TrackEvent> events = new ArrayList<TrackEvent>();
 
@@ -801,17 +1393,22 @@ public final class MidiFixer {
             }
             if (!ev.isTargetMeta) {
                 if (ev.hasNonEmptyMetaPayload) {
-                    if (ev.metaType == META_LYRIC) {
-                        lastText = null;
-                        if (ev.hasNonNewlineMetaPayload) {
-                            lastTarget = null;
-                            seenContent = true;
-                        }
-                    } else if (ev.metaType == META_TEXT) {
-                        lastLyric = null;
-                        if (ev.hasNonNewlineMetaPayload) {
-                            lastTarget = null;
-                            seenContent = true;
+                    byte[] nonTargetPay = extractMetaPayload(ev);
+                    boolean nonTargetChord = nonTargetPay != null
+                            && isChordEvent(trackName, ev.metaType, nonTargetPay, textChannelIsChords);
+                    if (!nonTargetChord) {
+                        if (ev.metaType == META_LYRIC) {
+                            lastText = null;
+                            if (ev.hasNonNewlineMetaPayload) {
+                                lastTarget = null;
+                                seenContent = true;
+                            }
+                        } else if (ev.metaType == META_TEXT) {
+                            lastLyric = null;
+                            if (ev.hasNonNewlineMetaPayload) {
+                                lastTarget = null;
+                                seenContent = true;
+                            }
                         }
                     }
                 }
@@ -1262,12 +1859,25 @@ public final class MidiFixer {
         public final int afterLines;
         public final int eventCount;
         public final int hiddenChordCount;
+        public final InputLyricSource detectedSource;
+        public final boolean wordBoxOnlyQuestionMarks;
 
         public PreviewData(Result fixResult, byte[] baseAfterBytes,
                            List<PreviewEvent> beforeEvents, List<PreviewEvent> afterEvents,
                            String beforeText, String afterText,
                            String beforeMarkers, String afterMarkers,
                            int beforeLines, int afterLines, int eventCount, int hiddenChordCount) {
+            this(fixResult, baseAfterBytes, beforeEvents, afterEvents,
+                    beforeText, afterText, beforeMarkers, afterMarkers,
+                    beforeLines, afterLines, eventCount, hiddenChordCount, null, false);
+        }
+
+        public PreviewData(Result fixResult, byte[] baseAfterBytes,
+                           List<PreviewEvent> beforeEvents, List<PreviewEvent> afterEvents,
+                           String beforeText, String afterText,
+                           String beforeMarkers, String afterMarkers,
+                           int beforeLines, int afterLines, int eventCount, int hiddenChordCount,
+                           InputLyricSource detectedSource, boolean wordBoxOnlyQuestionMarks) {
             this.fixResult = fixResult;
             this.baseAfterBytes = baseAfterBytes;
             this.beforeEvents = beforeEvents;
@@ -1280,6 +1890,8 @@ public final class MidiFixer {
             this.afterLines = afterLines;
             this.eventCount = eventCount;
             this.hiddenChordCount = hiddenChordCount;
+            this.detectedSource = detectedSource;
+            this.wordBoxOnlyQuestionMarks = wordBoxOnlyQuestionMarks;
         }
     }
 
@@ -1769,16 +2381,67 @@ public final class MidiFixer {
         }
     }
 
+    private static TrackSourceInfo detectFileSources(byte[] data) {
+        TrackSourceInfo total = new TrackSourceInfo();
+        byte[] smf = unwrapSmfForPreview(data);
+        if (smf == null || smf.length < 14 || !matchesAscii(smf, 0, "MThd")) {
+            return total;
+        }
+        long headerLen = readUInt32BE(smf, 4);
+        if (headerLen < 6 || 8L + headerLen > smf.length) {
+            return total;
+        }
+        int pos = (int) (8L + headerLen);
+        while (pos + 8 <= smf.length) {
+            boolean isMTrk = matchesAscii(smf, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(smf, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > smf.length) {
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            int payloadStart = pos + 8;
+            if (isMTrk) {
+                TrackSourceInfo ti = detectTrackSources(smf, payloadStart, payloadStart + chunkLen);
+                total.hasAnyWordBox |= ti.hasAnyWordBox;
+                total.hasValidWordBox |= ti.hasValidWordBox;
+                total.hasLyric |= ti.hasLyric;
+                total.hasText |= ti.hasText;
+            }
+            pos = payloadStart + chunkLen;
+        }
+        return total;
+    }
+
     public static PreviewData buildPreview(byte[] data, Options options) {
         Result res = fixBytes(data, options);
         if (!res.validMidi) {
             List<PreviewEvent> empty = Collections.emptyList();
-            return new PreviewData(res, null, empty, empty, "", "", "", "", 0, 0, 0, 0);
+            return new PreviewData(res, null, empty, empty, "", "", "", "", 0, 0, 0, 0, null, false);
         }
-        List<PreviewEvent> beforeEvents = extractTimedTextEvents(data, options);
+        TrackSourceInfo fileSrc = detectFileSources(data);
+        InputLyricSource resolvedIn = resolveInputSource(options, fileSrc);
+        OutputLyricFormat resolvedOut = resolveOutputFormat(options, resolvedIn);
+        boolean wbOnlyQ = fileSrc.hasAnyWordBox && !fileSrc.hasValidWordBox;
+
+        Options beforeOpts = options.copy();
+        if (resolvedIn != null) {
+            beforeOpts.inputSource = resolvedIn;
+        }
+        List<PreviewEvent> beforeEvents = extractTimedTextEvents(data, beforeOpts);
+
         byte[] baseAfter = res.modified() ? res.outputBytes : data;
+        Options afterOpts = options.copy();
+        if (resolvedOut == OutputLyricFormat.WORDBOX) {
+            afterOpts.inputSource = InputLyricSource.WORDBOX;
+        } else if (resolvedOut == OutputLyricFormat.LYRIC) {
+            afterOpts.inputSource = InputLyricSource.LYRIC;
+            afterOpts.fixLyric = true;
+        } else if (resolvedOut == OutputLyricFormat.TEXT) {
+            afterOpts.inputSource = InputLyricSource.TEXT;
+            afterOpts.fixText = true;
+        }
         List<PreviewEvent> afterEvents = res.modified()
-                ? extractTimedTextEvents(res.outputBytes, options)
+                ? extractTimedTextEvents(res.outputBytes, afterOpts)
                 : beforeEvents;
 
         String beforeText = renderPreviewEvents(beforeEvents, false, false);
@@ -1795,7 +2458,8 @@ public final class MidiFixer {
 
         return new PreviewData(res, baseAfter, beforeEvents, afterEvents,
                 beforeText, afterText, beforeMarkers, afterMarkers,
-                countLines(beforeText), countLines(afterText), beforeEvents.size(), chords);
+                countLines(beforeText), countLines(afterText), beforeEvents.size(), chords,
+                resolvedIn, wbOnlyQ);
     }
 
     public static byte[] encodeEditedText(String text) {
@@ -2379,6 +3043,8 @@ public final class MidiFixer {
                                               int trackIndex, int seq, Options options,
                                               List<PreviewEvent> out) {
         int startOutIdx = out.size();
+        TrackSourceInfo trackSrc = detectTrackSources(data, start, end);
+        InputLyricSource resolvedIn = resolveInputSource(options, trackSrc);
         int pos = start;
         int runningStatus = 0;
         long tick = 0;
@@ -2419,8 +3085,14 @@ public final class MidiFixer {
                         || (metaType == META_TEXT && options.fixText);
                 if (isTarget) {
                     byte[] payload = Arrays.copyOfRange(data, payloadStart, nextPos);
-                    boolean chord = isChordEvent(trackName, metaType, payload, false);
-                    out.add(new PreviewEvent(tick, trackIndex, eventIndex, seq++, metaType, chord, payload));
+                    boolean textIsPureChords = (resolvedIn == InputLyricSource.LYRIC && !trackSrc.hasText && metaType == META_TEXT);
+                    boolean chord = isChordEvent(trackName, metaType, payload, textIsPureChords);
+                    boolean include = chord
+                            || (metaType == META_LYRIC && resolvedIn == InputLyricSource.LYRIC)
+                            || (metaType == META_TEXT && resolvedIn == InputLyricSource.TEXT);
+                    if (include) {
+                        out.add(new PreviewEvent(tick, trackIndex, eventIndex, seq++, metaType, chord, payload));
+                    }
                 }
                 pos = nextPos;
                 eventIndex++;
@@ -2430,7 +3102,16 @@ public final class MidiFixer {
                 if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
                     break;
                 }
-                pos = lenRes.nextPos + (int) lenRes.value;
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                if (b == 0xF0 && resolvedIn == InputLyricSource.WORDBOX
+                        && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
+                    byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    if (wbText.length > 0 && !isOnlyQuestionMarks(wbText)) {
+                        out.add(new PreviewEvent(tick, trackIndex, eventIndex, seq++, META_WORDBOX, false, wbText));
+                    }
+                }
+                pos = payloadStart + payloadLen;
                 eventIndex++;
             } else if (b >= 0x80 && b <= 0xEF) {
                 runningStatus = b;
