@@ -1348,6 +1348,9 @@ public class MidiFixerTest {
         ));
 
         assertTrue(MidiFixer.hasQuestionMarkWordBox(maskedSmf), "detects ? WORDBOX");
+        MidiFixer.Result maskedRes = MidiFixer.fixBytes(maskedSmf, new MidiFixer.Options());
+        assertTrue(maskedRes.validMidi && maskedRes.wordBoxQuestionMarks, "Result flags wordBoxQuestionMarks");
+        assertTrue(CommandLine.formatDetails(maskedRes).contains("WORDBOX (?)"), "formatDetails flags WORDBOX (?)");
 
         String userLyrics = "Tutta vita cu tte\nl' amore e' vero\n";
         MidiFixer.WordBoxFitResult fit = MidiFixer.fitTextIntoWordBox(

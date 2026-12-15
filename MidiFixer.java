@@ -105,16 +105,24 @@ public final class MidiFixer {
         public final byte[] outputBytes;
         public final String error;
         public final boolean convertedToFormat0;
+        public final boolean wordBoxQuestionMarks;
 
         public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
                       int crossEventFixes, int tracksModified, byte[] outputBytes, String error) {
             this(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes, tracksModified,
-                    outputBytes, error, false);
+                    outputBytes, error, false, false);
         }
 
         public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
                       int crossEventFixes, int tracksModified, byte[] outputBytes, String error,
                       boolean convertedToFormat0) {
+            this(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes, tracksModified,
+                    outputBytes, error, convertedToFormat0, false);
+        }
+
+        public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
+                      int crossEventFixes, int tracksModified, byte[] outputBytes, String error,
+                      boolean convertedToFormat0, boolean wordBoxQuestionMarks) {
             this.validMidi = validMidi;
             this.riffMidi = riffMidi;
             this.lyricFixes = lyricFixes;
@@ -124,6 +132,15 @@ public final class MidiFixer {
             this.outputBytes = outputBytes;
             this.error = error;
             this.convertedToFormat0 = convertedToFormat0;
+            this.wordBoxQuestionMarks = wordBoxQuestionMarks;
+        }
+
+        Result withWordBoxQuestionMarks(boolean wbQ) {
+            if (this.wordBoxQuestionMarks == wbQ) {
+                return this;
+            }
+            return new Result(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes,
+                    tracksModified, outputBytes, error, convertedToFormat0, wbQ);
         }
 
         public int totalFixes() {
@@ -142,10 +159,12 @@ public final class MidiFixer {
             return new Result(false, false, 0, 0, 0, 0, null, "File troppo corto o non MIDI");
         }
         if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
-            return fixRiffMidi(data, options);
+            Result r = fixRiffMidi(data, options);
+            return r.validMidi ? r.withWordBoxQuestionMarks(hasQuestionMarkWordBox(data)) : r;
         }
         if (matchesAscii(data, 0, "MThd")) {
-            return fixSmf(data, options, false);
+            Result r = fixSmf(data, options, false);
+            return r.validMidi ? r.withWordBoxQuestionMarks(hasQuestionMarkWordBox(data)) : r;
         }
         return new Result(false, false, 0, 0, 0, 0, null, "Intestazione non MIDI (atteso MThd o RIFF/RMID)");
     }
