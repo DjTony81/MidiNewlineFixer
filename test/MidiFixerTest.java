@@ -49,6 +49,7 @@ public class MidiFixerTest {
         testWordBoxPriorityAndOutputFormats();
         testUppercaseOutputOption();
         testWordBoxQuestionMarkTextFitting();
+        testKaraokeSlashAndBackslashNewlines();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1388,6 +1389,54 @@ public class MidiFixerTest {
         } finally {
             deleteTree(tmpDir);
         }
+        passed++;
+    }
+
+    private static void testKaraokeSlashAndBackslashNewlines() throws Exception {
+        byte[] karSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "/Prima riga".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "/Seconda ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "1/2 ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "xt/".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Se".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\\Terza strofa".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "//Quarta".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\\/Quinta\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "/Sesta".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "/All rights reserved".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\\".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Settima".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+
+        MidiFixer.Options opts = new MidiFixer.Options();
+        MidiFixer.Result res = MidiFixer.fixBytes(karSmf, opts);
+        assertTrue(res.validMidi && res.modified(), "kar '/' and '\\' fixed");
+
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(karSmf, opts);
+        String beforeMarked = MidiFixer.renderPreviewEvents(prev.beforeEvents, true, false);
+        assertTrue(beforeMarked.contains("[/]\n"), "before preview renders [/] marker");
+        assertTrue(beforeMarked.contains("[\\]\n"), "before preview renders [\\] marker");
+
+        String after = MidiFixer.renderPreviewEvents(prev.afterEvents, false, false);
+        assertEquals("Prima riga\nSeconda 1/2 xt/Se\nTerza strofa\nQuarta\nQuinta\nSesta\nSettima",
+                after, "slash/backslash normalized to single 0D, leading/duplicates/All rights reserved stripped, 1/2 and xt/Se preserved");
+
+        // Chords (D/F#) and Soft Karaoke metadata (@T Title / Artist) must remain untouched
+        byte[] metaChordSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@TTitle / Artist".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "D/F#".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "/Ciao".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Result mcRes = MidiFixer.fixBytes(metaChordSmf, opts);
+        assertTrue(mcRes.validMidi && mcRes.modified(), "Soft Karaoke text '/' fixed");
+        MidiFixer.PreviewData mcPrev = MidiFixer.buildPreview(metaChordSmf, opts);
+        String mcAfterAll = MidiFixer.renderPreviewEvents(mcPrev.afterEvents, false, true);
+        assertTrue(mcAfterAll.contains("@TTitle / Artist"), "Soft Karaoke metadata '/' preserved");
+        assertTrue(mcAfterAll.contains("D/F#"), "chord 'D/F#' preserved");
+        assertTrue(mcAfterAll.contains("\nCiao"), "lyric '/Ciao' converted to newline");
         passed++;
     }
 

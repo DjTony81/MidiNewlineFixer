@@ -1399,11 +1399,13 @@ public final class MidiFixer {
         }
         boolean textChannelIsChords = trackHasLyrics && unambiguousTextChords >= 4 && nonChordTextEvents == 0;
 
+        byte target = options.targetByte;
+
+        normalizeKaraokeSlashNewlines(events, trackName, textChannelIsChords, target, tr);
+
         if (options.stripAllRightsReserved) {
             stripAllRightsReservedLines(events, trackName, textChannelIsChords, tr);
         }
-
-        byte target = options.targetByte;
 
         for (int idx = 0; idx < events.size(); idx++) {
             TrackEvent ev = events.get(idx);
@@ -1692,6 +1694,136 @@ public final class MidiFixer {
 
     private static boolean isBlankSeparator(byte b) {
         return b == 0x20 || b == 0x09 || b == 0x00;
+    }
+
+    private static boolean isWin1252AlphaNum(int b) {
+        return (b >= '0' && b <= '9')
+                || (b >= 'A' && b <= 'Z')
+                || (b >= 'a' && b <= 'z')
+                || (b >= 0xC0 && b <= 0xFF && b != 0xD7 && b != 0xF7)
+                || b == 0x8A || b == 0x8C || b == 0x8E
+                || b == 0x9A || b == 0x9C || b == 0x9E || b == 0x9F;
+    }
+
+    /**
+     * Identifica i byte '/' (a capo) e '\' (fine paragrafo) usati come marcatori
+     * di ritorno a capo nei formati karaoke (es. Soft Karaoke .kar), preservando
+     * gli slash interni a parole/frazioni/percorsi (es. "1/2", "Text/Setup").
+     */
+    private static boolean[] findKaraokeSlashNewlines(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return null;
+        }
+        boolean hasSlash = false;
+        for (int i = 0; i < payload.length; i++) {
+            if (payload[i] == '/' || payload[i] == '\\') {
+                hasSlash = true;
+                break;
+            }
+        }
+        if (!hasSlash) {
+            return null;
+        }
+        int n = payload.length;
+        boolean[] marks = new boolean[n];
+        boolean any = false;
+
+        // 1. Marcatori '/' o '\' all'inizio evento (dopo eventuali spazi o 0D/0A)
+        int i = 0;
+        while (i < n) {
+            byte b = payload[i];
+            if (b == '/' || b == '\\') {
+                marks[i] = true;
+                any = true;
+                i++;
+            } else if (isBlankSeparator(b) || isNewline(b)) {
+                i++;
+            } else {
+                break;
+            }
+        }
+
+        // 2. Backslash '\' ovunque e '/' adiacente a 0D/0A o a un altro marcatore
+        for (int k = 0; k < n; k++) {
+            byte b = payload[k];
+            if (b == '\\') {
+                if (!marks[k]) {
+                    marks[k] = true;
+                    any = true;
+                }
+            } else if (b == '/' && !marks[k]) {
+                boolean adjNl = (k > 0 && (isNewline(payload[k - 1]) || marks[k - 1]))
+                        || (k + 1 < n && isNewline(payload[k + 1]));
+                if (adjNl) {
+                    marks[k] = true;
+                    any = true;
+                }
+            }
+        }
+
+        // 3. Marcatori in coda (per '/' solo se non preceduto da lettera/cifra, es. "xt/")
+        int j = n - 1;
+        while (j >= 0) {
+            byte b = payload[j];
+            if (b == '\\') {
+                if (!marks[j]) {
+                    marks[j] = true;
+                    any = true;
+                }
+                j--;
+            } else if (b == '/') {
+                if (j == 0 || !isWin1252AlphaNum(payload[j - 1] & 0xFF)) {
+                    if (!marks[j]) {
+                        marks[j] = true;
+                        any = true;
+                    }
+                    j--;
+                } else {
+                    break;
+                }
+            } else if (isBlankSeparator(b) || isNewline(b)) {
+                j--;
+            } else {
+                break;
+            }
+        }
+
+        return any ? marks : null;
+    }
+
+    private static void normalizeKaraokeSlashNewlines(List<TrackEvent> events, String trackName,
+                                                      boolean textChannelIsChords, byte target,
+                                                      TrackResult tr) {
+        for (int idx = 0; idx < events.size(); idx++) {
+            TrackEvent ev = events.get(idx);
+            if (ev.removed || !ev.isTargetMeta || ev.payload == null || ev.payload.length == 0) {
+                continue;
+            }
+            if (isSoftKaraokeMetadata(ev.metaType, ev.payload)
+                    || isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+                continue;
+            }
+            boolean[] marks = findKaraokeSlashNewlines(ev.payload);
+            if (marks == null) {
+                continue;
+            }
+            byte[] copy = Arrays.copyOf(ev.payload, ev.payload.length);
+            int converted = 0;
+            for (int k = 0; k < copy.length; k++) {
+                if (marks[k]) {
+                    copy[k] = target;
+                    converted++;
+                }
+            }
+            if (converted > 0) {
+                ev.payload = copy;
+                if (ev.metaType == META_LYRIC) {
+                    tr.lyricFixes += converted;
+                } else {
+                    tr.textFixes += converted;
+                }
+            }
+        }
     }
 
     private static boolean isWhitespaceOrNulOnly(byte[] payload) {
@@ -3214,8 +3346,13 @@ public final class MidiFixer {
     }
 
     public static String renderEventPayload(byte[] payload, boolean showMarkers) {
+        return renderEventPayload(payload, showMarkers, false);
+    }
+
+    public static String renderEventPayload(byte[] payload, boolean showMarkers, boolean interpretSlashBreaks) {
         StringBuilder sb = new StringBuilder();
         ByteArrayOutputStream chunk = new ByteArrayOutputStream();
+        boolean[] slashMarks = interpretSlashBreaks ? findKaraokeSlashNewlines(payload) : null;
         for (int i = 0; i < payload.length; i++) {
             byte b = payload[i];
             if (b == CR || b == LF) {
@@ -3225,6 +3362,15 @@ public final class MidiFixer {
                 }
                 if (showMarkers) {
                     sb.append(b == CR ? "[0D]" : "[0A]");
+                }
+                sb.append('\n');
+            } else if (slashMarks != null && slashMarks[i]) {
+                if (chunk.size() > 0) {
+                    sb.append(new String(chunk.toByteArray(), MIDI_TEXT_CHARSET));
+                    chunk.reset();
+                }
+                if (showMarkers) {
+                    sb.append(b == '/' ? "[/]" : "[\\]");
                 }
                 sb.append('\n');
             } else if (b != 0x00) {
@@ -3243,7 +3389,8 @@ public final class MidiFixer {
             if (!showChords && ev.chord) {
                 continue;
             }
-            sb.append(renderEventPayload(ev.payload, showMarkers));
+            boolean interpretSlash = !ev.chord && !isSoftKaraokeMetadata(ev.metaType, ev.payload);
+            sb.append(renderEventPayload(ev.payload, showMarkers, interpretSlash));
         }
         return sb.toString();
     }
