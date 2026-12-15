@@ -261,18 +261,21 @@ public final class MidiFixer {
         long absTick;
         int trackIndex;
         int order;
+        int port;
         byte[] body;
     }
 
     private static byte[] mergeTracksToFormat0(byte[] data, List<int[]> mtrkRanges) {
         List<MergedEvent> all = new ArrayList<MergedEvent>();
         long maxTick = 0;
+        boolean anyPortUsed = false;
 
         for (int tIdx = 0; tIdx < mtrkRanges.size(); tIdx++) {
             int start = mtrkRanges.get(tIdx)[0];
             int end = mtrkRanges.get(tIdx)[1];
             int pos = start;
             int runningStatus = 0;
+            int currentPort = -1;
             long tick = 0;
             int order = 0;
 
@@ -301,7 +304,10 @@ public final class MidiFixer {
                         break;
                     }
                     int nextPos = lenRes.nextPos + (int) lenRes.value;
-                    if (metaType != 0x2F) {
+                    if (metaType == 0x21 && lenRes.value == 1) {
+                        currentPort = data[lenRes.nextPos] & 0xFF;
+                        anyPortUsed = true;
+                    } else if (metaType != 0x2F) {
                         boolean dropTrackName = false;
                         if (metaType == 0x03) {
                             if (tIdx > 0) {
@@ -319,6 +325,7 @@ public final class MidiFixer {
                             me.absTick = tick;
                             me.trackIndex = tIdx;
                             me.order = order++;
+                            me.port = currentPort;
                             me.body = Arrays.copyOfRange(data, pos, nextPos);
                             all.add(me);
                         }
@@ -335,6 +342,7 @@ public final class MidiFixer {
                     me.absTick = tick;
                     me.trackIndex = tIdx;
                     me.order = order++;
+                    me.port = currentPort;
                     me.body = Arrays.copyOfRange(data, pos, nextPos);
                     all.add(me);
                     pos = nextPos;
@@ -349,6 +357,7 @@ public final class MidiFixer {
                     me.absTick = tick;
                     me.trackIndex = tIdx;
                     me.order = order++;
+                    me.port = currentPort;
                     me.body = Arrays.copyOfRange(data, pos, nextPos);
                     all.add(me);
                     pos = nextPos;
@@ -368,6 +377,7 @@ public final class MidiFixer {
                     me.absTick = tick;
                     me.trackIndex = tIdx;
                     me.order = order++;
+                    me.port = currentPort;
                     me.body = body;
                     all.add(me);
                     pos = nextPos;
@@ -384,6 +394,7 @@ public final class MidiFixer {
                     me.absTick = tick;
                     me.trackIndex = tIdx;
                     me.order = order++;
+                    me.port = currentPort;
                     me.body = Arrays.copyOfRange(data, pos, nextPos);
                     all.add(me);
                     pos = nextPos;
@@ -406,8 +417,25 @@ public final class MidiFixer {
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
         long prevTick = 0;
+        int emittedPort = -1;
         for (int i = 0; i < all.size(); i++) {
             MergedEvent me = all.get(i);
+            if (anyPortUsed && me.body.length > 0) {
+                int b0 = me.body[0] & 0xFF;
+                boolean portScoped = (b0 >= 0x80 && b0 <= 0xEF) || b0 == 0xF0 || b0 == 0xF7;
+                if (portScoped) {
+                    int targetPort = (me.port >= 0) ? me.port : 0;
+                    if (targetPort != emittedPort) {
+                        writeVlq(out, me.absTick - prevTick);
+                        prevTick = me.absTick;
+                        out.write(0xFF);
+                        out.write(0x21);
+                        out.write(0x01);
+                        out.write(targetPort);
+                        emittedPort = targetPort;
+                    }
+                }
+            }
             writeVlq(out, me.absTick - prevTick);
             prevTick = me.absTick;
             out.write(me.body, 0, me.body.length);
