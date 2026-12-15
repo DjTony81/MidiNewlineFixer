@@ -866,17 +866,16 @@ public class MidiFixerTest {
         MidiFixer.PreviewData accentedPrev = MidiFixer.buildPreview(accentedSmf, new MidiFixer.Options());
         assertEquals("\u00c8 All rights reserved\nRiga 2", accentedPrev.afterText, "accented line kept");
 
-        // 6. Notice split across a disabled Text event -> must NOT be stripped
-        byte[] disabledSplitSmf = buildSmf(buildTrack(
-                metaEvent(0, 0x05, "All ".getBytes(StandardCharsets.ISO_8859_1)),
-                metaEvent(5, 0x01, "non-target ".getBytes(StandardCharsets.ISO_8859_1)),
-                metaEvent(5, 0x05, "right reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+        // 6. Notice prefixed by a disabled Text event without newline -> must NOT be stripped
+        byte[] disabledPrefixSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "Copyright 2026 - ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(5, 0x05, "All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
         ));
         MidiFixer.Options lyricOnly = new MidiFixer.Options();
         lyricOnly.fixText = false;
-        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledSplitSmf, lyricOnly);
-        assertEquals(0, disabledRes.lyricFixes, "notice interrupted by disabled text event not stripped");
+        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledPrefixSmf, lyricOnly);
+        assertEquals(0, disabledRes.lyricFixes, "lyric suffix after disabled text prefix without newline not stripped");
         passed++;
     }
 

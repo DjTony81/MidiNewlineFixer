@@ -1307,6 +1307,7 @@ public final class MidiFixer {
         Map<TrackEvent, List<int[]>> cutsByEvent = new LinkedHashMap<TrackEvent, List<int[]>>();
         ByteArrayOutputStream lineBuf = new ByteArrayOutputStream();
         List<EventSlice> lineSlices = new ArrayList<EventSlice>();
+        boolean lineTainted = false;
 
         for (int i = 0; i < events.size(); i++) {
             TrackEvent ev = events.get(i);
@@ -1316,11 +1317,16 @@ public final class MidiFixer {
             if (!ev.isTargetMeta) {
                 if ((ev.metaType == META_LYRIC || ev.metaType == META_TEXT) && ev.hasNonEmptyMetaPayload) {
                     byte[] nonTargetPayload = extractMetaPayload(ev);
-                    if (nonTargetPayload != null
+                    if (nonTargetPayload != null && nonTargetPayload.length > 0
                             && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
-                        // Do not match a line split across a disabled Lyric/Text event.
+                        // Do not match a line split across or prefixed by a disabled Lyric/Text event.
                         lineBuf.reset();
                         lineSlices.clear();
+                        int lastNonBlank = nonTargetPayload.length - 1;
+                        while (lastNonBlank >= 0 && isBlankSeparator(nonTargetPayload[lastNonBlank])) {
+                            lastNonBlank--;
+                        }
+                        lineTainted = (lastNonBlank >= 0 && !isNewline(nonTargetPayload[lastNonBlank]));
                     }
                 }
                 continue;
@@ -1343,11 +1349,13 @@ public final class MidiFixer {
                     }
                 }
                 if (nlPos < 0) {
-                    lineBuf.write(ev.payload, pos, len - pos);
-                    lineSlices.add(new EventSlice(ev, pos, len));
+                    if (!lineTainted) {
+                        lineBuf.write(ev.payload, pos, len - pos);
+                        lineSlices.add(new EventSlice(ev, pos, len));
+                    }
                     pos = len;
                 } else {
-                    if (nlPos > pos) {
+                    if (!lineTainted && nlPos > pos) {
                         lineBuf.write(ev.payload, pos, nlPos - pos);
                         lineSlices.add(new EventSlice(ev, pos, nlPos));
                     }
@@ -1355,19 +1363,20 @@ public final class MidiFixer {
                     while (afterNl < len && isNewline(ev.payload[afterNl])) {
                         afterNl++;
                     }
-                    if (matchesAllRightsReservedLine(lineBuf)) {
+                    if (!lineTainted && matchesAllRightsReservedLine(lineBuf)) {
                         lineSlices.add(new EventSlice(ev, nlPos, afterNl));
                         recordLineCuts(lineSlices, cutsByEvent);
                     }
                     lineBuf.reset();
                     lineSlices.clear();
+                    lineTainted = false;
                     pos = afterNl;
                 }
             }
         }
 
         // Handle final line with no trailing newline
-        if (matchesAllRightsReservedLine(lineBuf)) {
+        if (!lineTainted && matchesAllRightsReservedLine(lineBuf)) {
             recordLineCuts(lineSlices, cutsByEvent);
         }
 
@@ -1406,7 +1415,7 @@ public final class MidiFixer {
     }
 
     private static boolean matchesAllRightsReservedLine(ByteArrayOutputStream lineBuf) {
-        if (lineBuf.size() == 0 || lineBuf.size() > 160) {
+        if (lineBuf.size() == 0) {
             return false;
         }
         String line = new String(lineBuf.toByteArray(), MIDI_TEXT_CHARSET)
