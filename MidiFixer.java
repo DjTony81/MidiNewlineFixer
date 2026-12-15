@@ -69,6 +69,7 @@ public final class MidiFixer {
         public int autoNewlineGapMs = 1200;
         public InputLyricSource inputSource = InputLyricSource.AUTO;
         public OutputLyricFormat outputFormat = OutputLyricFormat.KEEP;
+        public boolean uppercaseOutput = false;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -86,6 +87,7 @@ public final class MidiFixer {
             o.autoNewlineGapMs = this.autoNewlineGapMs;
             o.inputSource = this.inputSource;
             o.outputFormat = this.outputFormat;
+            o.uppercaseOutput = this.uppercaseOutput;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -697,15 +699,31 @@ public final class MidiFixer {
 
     public static boolean isOnlyQuestionMarks(byte[] text) {
         if (text == null || text.length == 0) {
-            return true;
+            return false;
+        }
+        boolean sawQuestionMark = false;
+        for (int i = 0; i < text.length; i++) {
+            int b = text[i] & 0xFF;
+            if (b == '?') {
+                sawQuestionMark = true;
+            } else if (b != ' ' && b != '\t' && b != 0x00 && b != 0x0D && b != 0x0A) {
+                return false;
+            }
+        }
+        return sawQuestionMark;
+    }
+
+    private static boolean hasMeaningfulWordBoxText(byte[] text) {
+        if (text == null || text.length == 0) {
+            return false;
         }
         for (int i = 0; i < text.length; i++) {
             int b = text[i] & 0xFF;
             if (b != '?' && b != ' ' && b != '\t' && b != 0x00 && b != 0x0D && b != 0x0A) {
-                return false;
+                return true;
             }
         }
-        return true;
+        return false;
     }
 
     private static boolean isSoftKaraokeMetadata(int metaType, byte[] payload) {
@@ -769,7 +787,7 @@ public final class MidiFixer {
                 if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
                     info.hasAnyWordBox = true;
                     byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
-                    if (!isOnlyQuestionMarks(wbText)) {
+                    if (hasMeaningfulWordBoxText(wbText)) {
                         info.hasValidWordBox = true;
                     }
                 }
@@ -1574,6 +1592,30 @@ public final class MidiFixer {
 
         if (options.autoInsertNewlines) {
             insertAutoNewlines(events, trackName, textChannelIsChords, division, options, tr);
+        }
+
+        if (options.uppercaseOutput) {
+            for (int idx = 0; idx < events.size(); idx++) {
+                TrackEvent ev = events.get(idx);
+                if (ev.removed || !ev.isTargetMeta || ev.payload == null || ev.payload.length == 0) {
+                    continue;
+                }
+                if (isSoftKaraokeMetadata(ev.metaType, ev.payload)
+                        || isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+                    continue;
+                }
+                String s = new String(ev.payload, MIDI_TEXT_CHARSET);
+                String upper = s.toUpperCase(Locale.ITALIAN);
+                byte[] upperBytes = upper.getBytes(MIDI_TEXT_CHARSET);
+                if (!Arrays.equals(ev.payload, upperBytes)) {
+                    ev.payload = upperBytes;
+                    if (ev.metaType == META_LYRIC) {
+                        tr.lyricFixes++;
+                    } else {
+                        tr.textFixes++;
+                    }
+                }
+            }
         }
 
         if (tr.lyricFixes + tr.textFixes == 0) {

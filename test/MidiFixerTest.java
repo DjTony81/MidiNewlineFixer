@@ -47,6 +47,7 @@ public class MidiFixerTest {
         testAutoInsertNewlinesByLengthAndTimeGap();
         testImportExportLyricsAndReplaceSyllables();
         testWordBoxPriorityAndOutputFormats();
+        testUppercaseOutputOption();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1237,7 +1238,25 @@ public class MidiFixerTest {
         assertTrue(!roundTripPrev.afterText.contains("WordBox riga 1") && !roundTripPrev.afterText.contains("Lyrics vecchi"),
                 "other formats eliminated");
 
-        // 5. CLI -input-format and -output-format flags
+        // 5. Standalone 0D events must be preserved when converting to WORDBOX (both in preview and round-trip)
+        byte[] withStandaloneCr = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Prima".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "Seconda".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "\r\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "Terza".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options lyricToWb = new MidiFixer.Options();
+        lyricToWb.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.PreviewData wbCrPrev = MidiFixer.buildPreview(withStandaloneCr, lyricToWb);
+        assertEquals("Prima\nSeconda\nTerza", wbCrPrev.afterText, "WORDBOX output preview preserves standalone 0D");
+        MidiFixer.Result wbCrRes = MidiFixer.fixBytes(withStandaloneCr, lyricToWb);
+        MidiFixer.PreviewData wbReloadPrev = MidiFixer.buildPreview(wbCrRes.outputBytes, new MidiFixer.Options());
+        assertEquals(MidiFixer.InputLyricSource.WORDBOX, wbReloadPrev.detectedSource, "reloaded as WORDBOX");
+        assertEquals("Prima\nSeconda\nTerza", wbReloadPrev.afterText, "reloaded WORDBOX preserves standalone 0D");
+
+        // 6. CLI -input-format and -output-format flags
         Path tmpDir = Files.createTempDirectory("mnf-wb-cli-");
         try {
             Path inFile = tmpDir.resolve("mixed.mid");
@@ -1254,6 +1273,60 @@ public class MidiFixerTest {
             MidiFixer.PreviewData cliPrev = MidiFixer.buildPreview(cliOut, new MidiFixer.Options());
             assertEquals(MidiFixer.InputLyricSource.LYRIC, cliPrev.detectedSource, "CLI output is LYRIC");
             assertEquals("Text vecchi", cliPrev.afterText, "CLI converted TEXT to LYRIC");
+        } finally {
+            deleteTree(tmpDir);
+        }
+        passed++;
+    }
+
+    private static void testUppercaseOutputOption() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@TLa vita e' bella".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "[Am7]".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Perch\u00e9 \u00e8 cos\u00ec".getBytes("Windows-1252")),
+                metaEvent(20, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "pi\u00f9 bella".getBytes("Windows-1252")),
+                endOfTrack(10)
+        ));
+
+        // Lyrics uppercase + WORDBOX uppercase (preserves standalone 0D, chords, and @T metadata)
+        MidiFixer.Options optWb = new MidiFixer.Options();
+        optWb.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        optWb.uppercaseOutput = true;
+        MidiFixer.Result resWb = MidiFixer.fixBytes(smf, optWb);
+        assertTrue(resWb.validMidi && resWb.modified(), "uppercase WORDBOX modified");
+        MidiFixer.PreviewData prevWb = MidiFixer.buildPreview(resWb.outputBytes, new MidiFixer.Options());
+        assertEquals(MidiFixer.InputLyricSource.WORDBOX, prevWb.detectedSource, "uppercase output is WORDBOX");
+        assertEquals("PERCH\u00c9 \u00c8 COS\u00cc\nPI\u00d9 BELLA", prevWb.afterText, "Italian accents uppercased and 0D preserved");
+
+        // Chords and Soft Karaoke @T metadata must stay untouched
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(resWb.outputBytes));
+        Track tr = seq.getTracks()[0];
+        boolean foundMetaExact = false, foundChordExact = false;
+        for (int i = 0; i < tr.size(); i++) {
+            MidiMessage m = tr.get(i).getMessage();
+            if (m instanceof MetaMessage) {
+                MetaMessage mm = (MetaMessage) m;
+                String s = new String(mm.getData(), StandardCharsets.ISO_8859_1);
+                if (mm.getType() == 0x01 && s.equals("@TLa vita e' bella")) foundMetaExact = true;
+                if (mm.getType() == 0x01 && s.equals("[Am7]")) foundChordExact = true;
+            }
+        }
+        assertTrue(foundMetaExact, "@T metadata case preserved");
+        assertTrue(foundChordExact, "chord case preserved");
+
+        // CLI -uppercase flag
+        Path tmpDir = Files.createTempDirectory("mnf-upper-cli-");
+        try {
+            Path inFile = tmpDir.resolve("song.mid");
+            Path outDir = tmpDir.resolve("out");
+            Files.write(inFile, smf);
+            int rc = CommandLine.run(new String[]{"-uppercase", "-out", outDir.toString(), inFile.toString()});
+            assertEquals(0, rc, "CLI -uppercase exit code");
+            MidiFixer.PreviewData cliPrev = MidiFixer.buildPreview(
+                    Files.readAllBytes(outDir.resolve("song.mid")), new MidiFixer.Options());
+            assertEquals("PERCH\u00c9 \u00c8 COS\u00cc\nPI\u00d9 BELLA", cliPrev.afterText, "CLI -uppercase output");
         } finally {
             deleteTree(tmpDir);
         }

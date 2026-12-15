@@ -176,6 +176,8 @@ public final class CommandLine {
                 options.fixCrossEvent = false;
             } else if (arg.equals("-auto-newline") || arg.equals("--auto-newline")) {
                 options.autoInsertNewlines = true;
+            } else if (arg.equals("-uppercase") || arg.equals("--uppercase")) {
+                options.uppercaseOutput = true;
             } else if (arg.equals("-max-chars") || arg.equals("--max-chars")) {
                 if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg);
@@ -379,6 +381,7 @@ public final class CommandLine {
         System.out.println("  -gap-ms <ms>       Pausa minima tra sillabe/note in ms (default: 1200, attiva -auto-newline)");
         System.out.println("  -input-format <f>  Sorgente testo in input: auto (default: WORDBOX -> lyric -> text), wordbox, lyric, text");
         System.out.println("  -output-format <f> Formato testo in output: keep (default), lyric, text, wordbox (elimina gli altri formati)");
+        System.out.println("  -uppercase         Converte il testo karaoke in output in TUTTO MAIUSCOLO");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
         System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");

@@ -60,6 +60,7 @@ public class MidiNewlineFixer extends JFrame {
     private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
     private final JCheckBox chkBackup = new JCheckBox("Crea backup (.bak)", true);
     private final JCheckBox chkAutoNewline = new JCheckBox("A capo automatici (testo senza a capo)", false);
+    private final JCheckBox chkUppercase = new JCheckBox("Tutto maiuscolo", false);
     private final JSpinner spnMaxChars = new JSpinner(new SpinnerNumberModel(36, 10, 120, 2));
     private final JSpinner spnGapMs = new JSpinner(new SpinnerNumberModel(1200, 100, 10000, 100));
     private int lastMaxChars = 36;
@@ -246,6 +247,8 @@ public class MidiNewlineFixer extends JFrame {
         formatRow.add(cmbInputSource);
         formatRow.add(new JLabel("Output testo:"));
         formatRow.add(cmbOutputFormat);
+        chkUppercase.setToolTipText("Converte in TUTTO MAIUSCOLO il testo karaoke in output (preserva accordi e metadati)");
+        formatRow.add(chkUppercase);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
@@ -386,6 +389,15 @@ public class MidiNewlineFixer extends JFrame {
                 return;
             }
             lastOutputFormatIdx = cmbOutputFormat.getSelectedIndex();
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry, true);
+            }
+        });
+        chkUppercase.addActionListener(e -> {
+            if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
+                chkUppercase.setSelected(!chkUppercase.isSelected());
+                return;
+            }
             if (!busy && previewedEntry != null) {
                 updatePreview(previewedEntry, true);
             }
@@ -704,6 +716,7 @@ public class MidiNewlineFixer extends JFrame {
         options.autoNewlineGapMs = ((Number) spnGapMs.getValue()).intValue();
         options.inputSource = selectedInputSource();
         options.outputFormat = selectedOutputFormat();
+        options.uppercaseOutput = chkUppercase.isSelected();
         options.dryRun = dryRun;
         options.createBackup = chkBackup.isSelected();
         return options;
@@ -811,6 +824,7 @@ public class MidiNewlineFixer extends JFrame {
         spnGapMs.setEnabled(!busy && chkAutoNewline.isSelected());
         cmbInputSource.setEnabled(!busy);
         cmbOutputFormat.setEnabled(!busy);
+        chkUppercase.setEnabled(!busy);
     }
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {
