@@ -8,6 +8,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 - Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
 - Lascia intatti il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
 - **Priorità e scelta formato karaoke (Input / Output)**: in modalità automatica dà priorità a **WORDBOX** (SysEx M-Live, ignorato automaticamente se contiene solo `?`) → **Lyrics (`FF 05`)** → **Text (`FF 01`)**; l'utente può scegliere sia il formato sorgente da elaborare sia il formato di output (`Mantieni sorgente`, `Lyrics (FF 05)`, `Text (FF 01)`, `WORDBOX`), con opzione **Tutto maiuscolo** in output, eliminando gli altri formati karaoke presenti in favore di quello scelto (preservando accordi e metadati Soft Karaoke).
+- **Incastro testo su WORDBOX (`?`)**: per i file WORDBOX mascherati con parole di soli `?`, permette di caricare un `.txt` (o incollare il testo) e incastra automaticamente le parole negli slot `?` in base alla lunghezza (allineamento DP con supporto a lunghezze simili, unioni 2:1 e divisioni 1:2, preservando il timing originale `08`/`09` e gli accordi).
 - **Opzione a capo automatici**: per i file con testo privo di ritorni a capo, inserisce automaticamente `0D` in base alla lunghezza massima della riga (rispettando i confini di parola) e al margine di tempo (pausa in millisecondi) tra due sillabe/note usando la tempo map MIDI.
 - Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
 
@@ -31,6 +32,7 @@ Opzioni principali:
 - `-input-format <auto|wordbox|lyric|text>`: sorgente karaoke da elaborare (default: `auto` = WORDBOX valido → Lyrics → Text)
 - `-output-format <keep|lyric|text|wordbox>`: formato karaoke di output (default: `keep`; elimina le sorgenti alternative)
 - `-uppercase`: converte il testo karaoke in output in `TUTTO MAIUSCOLO` (preserva accordi e metadati)
+- `-fit-wordbox <file.txt>`: incastra il testo di `<file.txt>` nelle parole `?` del formato WORDBOX in base alla lunghezza delle parole
 - `-auto-newline` / `-max-chars <N>` / `-gap-ms <ms>`: inserisce automaticamente `0D` nei testi senza a capo in base a lunghezza riga (default `36`) e pausa tra sillabe/note in ms (default `1200`)
 - `-dry-run`: solo analisi senza scrivere su disco
 - `-backup`: crea copia `.bak` prima di sovrascrivere

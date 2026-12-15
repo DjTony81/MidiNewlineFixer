@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -153,6 +154,7 @@ public final class CommandLine {
         boolean quiet = false;
         String extSpec = DEFAULT_EXTENSIONS;
         Path outDir = null;
+        Path fitWordBoxTxt = null;
         List<Path> inputs = new ArrayList<Path>();
 
         for (int i = 0; i < args.length; i++) {
@@ -178,6 +180,12 @@ public final class CommandLine {
                 options.autoInsertNewlines = true;
             } else if (arg.equals("-uppercase") || arg.equals("--uppercase")) {
                 options.uppercaseOutput = true;
+            } else if (arg.equals("-fit-wordbox") || arg.equals("--fit-wordbox")) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+                    System.err.println("Errore: manca il file .txt per " + arg);
+                    return 2;
+                }
+                fitWordBoxTxt = Paths.get(args[++i]);
             } else if (arg.equals("-max-chars") || arg.equals("--max-chars")) {
                 if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il valore per " + arg);
@@ -295,6 +303,16 @@ public final class CommandLine {
             return 0;
         }
 
+        String fitWordBoxText = null;
+        if (fitWordBoxTxt != null) {
+            try {
+                fitWordBoxText = new String(Files.readAllBytes(fitWordBoxTxt), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                System.err.println("Errore lettura file testo -fit-wordbox: " + e.getMessage());
+                return 1;
+            }
+        }
+
         int total = files.size();
         int affected = 0;
         int totalFixes = 0;
@@ -313,7 +331,30 @@ public final class CommandLine {
                         continue;
                     }
                 }
-                MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                MidiFixer.Result res;
+                if (fitWordBoxText != null) {
+                    byte[] raw = Files.readAllBytes(entry.inputFile);
+                    MidiFixer.WordBoxFitResult fit = MidiFixer.fitTextIntoWordBox(
+                            raw, fitWordBoxText, new MidiFixer.WordBoxFitOptions());
+                    if (!fit.ok) {
+                        errors++;
+                        System.err.println("[ERRORE] " + entry.inputFile + " -> " + fit.error);
+                        continue;
+                    }
+                    res = MidiFixer.fixBytes(fit.outputBytes, options);
+                    byte[] finalBytes = (res.validMidi && res.outputBytes != null) ? res.outputBytes : fit.outputBytes;
+                    if (!options.dryRun) {
+                        MidiFixer.saveBytesToFile(entry.inputFile, outPath, finalBytes, options.createBackup);
+                    }
+                    affected++;
+                    totalFixes += fit.matchedSlots + res.totalFixes();
+                    String tag = options.dryRun ? "[DA CORREGGERE]" : "[CORRETTO]";
+                    System.out.println(tag + " " + entry.inputFile + " -> WORDBOX incastrate: "
+                            + fit.matchedSlots + "/" + fit.totalSlots
+                            + " (" + fit.exactMatches + " esatte)");
+                    continue;
+                }
+                res = MidiFixer.fixFile(entry.inputFile, outPath, options);
                 if (!res.validMidi) {
                     errors++;
                     System.err.println("[ERRORE] " + entry.inputFile + " -> " + res.error);
@@ -382,6 +423,7 @@ public final class CommandLine {
         System.out.println("  -input-format <f>  Sorgente testo in input: auto (default: WORDBOX -> lyric -> text), wordbox, lyric, text");
         System.out.println("  -output-format <f> Formato testo in output: keep (default), lyric, text, wordbox (elimina gli altri formati)");
         System.out.println("  -uppercase         Converte il testo karaoke in output in TUTTO MAIUSCOLO");
+        System.out.println("  -fit-wordbox <txt> Incastra il testo .txt nelle parole '?' del formato WORDBOX");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
         System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");

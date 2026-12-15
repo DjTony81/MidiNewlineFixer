@@ -48,6 +48,7 @@ public class MidiFixerTest {
         testImportExportLyricsAndReplaceSyllables();
         testWordBoxPriorityAndOutputFormats();
         testUppercaseOutputOption();
+        testWordBoxQuestionMarkTextFitting();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1327,6 +1328,63 @@ public class MidiFixerTest {
             MidiFixer.PreviewData cliPrev = MidiFixer.buildPreview(
                     Files.readAllBytes(outDir.resolve("song.mid")), new MidiFixer.Options());
             assertEquals("PERCH\u00c9 \u00c8 COS\u00cc\nPI\u00d9 BELLA", cliPrev.afterText, "CLI -uppercase output");
+        } finally {
+            deleteTree(tmpDir);
+        }
+        passed++;
+    }
+
+    private static void testWordBoxQuestionMarkTextFitting() throws Exception {
+        // Masked WORDBOX with:
+        // - an intro header line (??????? ????) that is NOT in the user's .txt
+        // - two lyric lines matching exact lengths + 2:1 merge (l' + amore -> ???????) + note + 08 control SysEx
+        byte[] maskedSmf = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "??????? ????\n"),            // 7, 4 (unmatched header)
+                rawEvent(10, new byte[]{(byte) 0x90, 60, 100}),
+                wordBoxSysEx(20, 0x05, "????? ???? ?? ???\n"),      // 5, 4, 2, 3 -> "Tutta vita cu tte"
+                wordBoxSysEx(40, 0x06, "??????? ? ????\n"),         // 7, 1, 4 -> "l'amore e' vero" (2:1 merge!)
+                rawEvent(20, new byte[]{(byte) 0x90, 60, 0}),
+                endOfTrack(10)
+        ));
+
+        assertTrue(MidiFixer.hasQuestionMarkWordBox(maskedSmf), "detects ? WORDBOX");
+
+        String userLyrics = "Tutta vita cu tte\nl' amore e' vero\n";
+        MidiFixer.WordBoxFitResult fit = MidiFixer.fitTextIntoWordBox(
+                maskedSmf, userLyrics, new MidiFixer.WordBoxFitOptions());
+        assertTrue(fit.ok && fit.outputBytes != null, "fit succeeded");
+        assertEquals(9, fit.totalSlots, "total ? slots");
+        assertTrue(fit.matchedSlots >= 7, "all 7 lyric slots matched (got " + fit.matchedSlots + ")");
+        assertTrue(fit.previewText.contains("Tutta vita cu tte"), "line 1 fitted");
+        assertTrue(fit.previewText.contains("l'amore"), "2:1 merged word fitted");
+
+        // Resulting MIDI must be valid SMF with notes intact and now detected as valid WORDBOX
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(fit.outputBytes));
+        assertEquals(1, seq.getTracks().length, "valid SMF track");
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(fit.outputBytes, new MidiFixer.Options());
+        assertEquals(MidiFixer.InputLyricSource.WORDBOX, prev.detectedSource, "fitted MIDI detected as valid WORDBOX");
+        assertTrue(!prev.wordBoxOnlyQuestionMarks, "no longer ?-only");
+
+        // CLI -fit-wordbox + -output-format lyric + -uppercase
+        Path tmpDir = Files.createTempDirectory("mnf-wbfit-cli-");
+        try {
+            Path inMid = tmpDir.resolve("masked.mid");
+            Path inTxt = tmpDir.resolve("lyrics.txt");
+            Path outDir = tmpDir.resolve("out");
+            Files.write(inMid, maskedSmf);
+            Files.write(inTxt, userLyrics.getBytes(StandardCharsets.UTF_8));
+            int rc = CommandLine.run(new String[]{
+                    "-fit-wordbox", inTxt.toString(),
+                    "-output-format", "lyric",
+                    "-uppercase",
+                    "-out", outDir.toString(),
+                    inMid.toString()
+            });
+            assertEquals(0, rc, "CLI -fit-wordbox exit code");
+            byte[] cliOut = Files.readAllBytes(outDir.resolve("masked.mid"));
+            MidiFixer.PreviewData cliPrev = MidiFixer.buildPreview(cliOut, new MidiFixer.Options());
+            assertEquals(MidiFixer.InputLyricSource.LYRIC, cliPrev.detectedSource, "CLI converted to LYRIC");
+            assertTrue(cliPrev.afterText.contains("TUTTA VITA CU TTE"), "CLI fitted + uppercased");
         } finally {
             deleteTree(tmpDir);
         }
