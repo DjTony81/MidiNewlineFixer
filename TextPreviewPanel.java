@@ -478,7 +478,17 @@ public class TextPreviewPanel extends JPanel {
                 ? " | Accordi nascosti: " + currentPreview.hiddenChordCount : "";
         String srcNote = "";
         if (currentPreview.detectedSource == MidiFixer.InputLyricSource.WORDBOX) {
-            srcNote = " | Sorgente: WORDBOX";
+            srcNote = " | Sorgente: WORDBOX / MidiSoft";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.TUNE1000) {
+            srcNote = " | Sorgente: Tune1000 (FF 05)";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.SOFT_KARAOKE) {
+            srcNote = " | Sorgente: Soft Karaoke (.kar)";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.SOLTON) {
+            srcNote = " | Sorgente: Solton / Ketron";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.GENERALMUSIC_WX) {
+            srcNote = " | Sorgente: Generalmusic WX";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.YAMAHA_XF) {
+            srcNote = " | Sorgente: Yamaha XF";
         } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.LYRIC) {
             srcNote = " | Sorgente: Lyrics (FF 05)";
         } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.TEXT) {

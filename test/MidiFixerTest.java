@@ -3,7 +3,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
+import java.util.*;
 import javax.sound.midi.MetaMessage;
 import javax.sound.midi.MidiEvent;
 import javax.sound.midi.MidiMessage;
@@ -50,6 +50,8 @@ public class MidiFixerTest {
         testUppercaseOutputOption();
         testWordBoxQuestionMarkTextFitting();
         testKaraokeSlashAndBackslashNewlines();
+        testWordBoxExportEditingRetimingAndSyncChords();
+        testMixageKaraokeFormatsInputAndOutput();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1313,6 +1315,14 @@ public class MidiFixerTest {
                 String s = new String(mm.getData(), StandardCharsets.ISO_8859_1);
                 if (mm.getType() == 0x01 && s.equals("@TLa vita e' bella")) foundMetaExact = true;
                 if (mm.getType() == 0x01 && s.equals("[Am7]")) foundChordExact = true;
+            } else if (m instanceof SysexMessage) {
+                byte[] d = ((SysexMessage) m).getData();
+                if (d.length >= 6 && d[0] == 0x00 && d[1] == 0x20 && d[2] == 0x24
+                        && d[3] == 0x00 && d[4] == 0x01) {
+                    int end = (d[d.length - 1] == (byte) 0xF7) ? d.length - 1 : d.length;
+                    String s = new String(d, 5, end - 5, StandardCharsets.ISO_8859_1);
+                    if (s.equals("Am7")) foundChordExact = true;
+                }
             }
         }
         assertTrue(foundMetaExact, "@T metadata case preserved");
@@ -1472,6 +1482,169 @@ public class MidiFixerTest {
         out.write(tb, 0, tb.length);
         out.write(0xF7);
         return out.toByteArray();
+    }
+
+    private static void testWordBoxExportEditingRetimingAndSyncChords() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "%Am7".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Prima ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "riga\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "Seconda".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options opt = new MidiFixer.Options();
+        opt.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, opt);
+        assertTrue(prev.fixResult.modified(), "Export to WORDBOX should modify SMF");
+        assertTrue(containsByteSequence(prev.baseAfterBytes,
+                new byte[]{0x00, 0x20, 0x24, 0x00, 0x08, (byte) 0xF7}),
+                "WORDBOX export should emit 00 08 sync SysEx");
+        assertTrue(containsByteSequence(prev.baseAfterBytes,
+                new byte[]{0x00, 0x20, 0x24, 0x00, 0x01, 'A', 'm', '7', (byte) 0xF7}),
+                "WORDBOX export should convert chords to 00 01 SysEx");
+        assertEquals(1, prev.hiddenChordCount, "WORDBOX 00 01 chord should be hidden by default");
+
+        // Find non-chord WORDBOX events and edit, remove, and insert via applyEditedEvents
+        List<MidiFixer.PreviewEvent> wbEvents = new ArrayList<MidiFixer.PreviewEvent>();
+        for (MidiFixer.PreviewEvent pe : prev.afterEvents) {
+            if (!pe.chord && pe.metaType == MidiFixer.META_WORDBOX) {
+                wbEvents.add(pe);
+            }
+        }
+        assertEquals(3, wbEvents.size(), "Should have 3 WORDBOX lyric events");
+
+        Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
+        overrides.put(Long.valueOf(wbEvents.get(0).key()), "MODIFICATA ".getBytes(StandardCharsets.ISO_8859_1));
+        Set<Long> removed = new LinkedHashSet<Long>();
+        removed.add(Long.valueOf(wbEvents.get(2).key()));
+        List<MidiFixer.InsertedEvent> inserted = new ArrayList<MidiFixer.InsertedEvent>();
+        inserted.add(new MidiFixer.InsertedEvent(
+                wbEvents.get(1).trackIndex, wbEvents.get(1).tick + 50,
+                MidiFixer.META_WORDBOX, "NUOVA".getBytes(StandardCharsets.ISO_8859_1), 0));
+
+        byte[] edited = MidiFixer.applyEditedEvents(prev.baseAfterBytes, overrides, removed, inserted);
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(edited));
+        assertTrue(seq.getTracks().length == 1, "Edited WORDBOX MIDI must remain valid SMF");
+
+        MidiFixer.Options readOpt = new MidiFixer.Options();
+        readOpt.inputSource = MidiFixer.InputLyricSource.WORDBOX;
+        MidiFixer.PreviewData afterEdit = MidiFixer.buildPreview(edited, readOpt);
+        assertEquals("MODIFICATA riga\nNUOVA", afterEdit.beforeText,
+                "All WORDBOX edits (override, remove, insert) must persist");
+
+        // Also verify retiming and syllable replacement on WORDBOX SysEx
+        List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
+        moves.add(new MidiFixer.SyllableMove(wbEvents.get(0).trackIndex, wbEvents.get(0).eventIndex,
+                40, "RETIMED ".getBytes(StandardCharsets.ISO_8859_1)));
+        byte[] retimed = MidiFixer.applySyllableRetiming(prev.baseAfterBytes, moves);
+        MidiFixer.PreviewData afterRetime = MidiFixer.buildPreview(retimed, readOpt);
+        assertTrue(afterRetime.beforeText.startsWith("RETIMED "),
+                "applySyllableRetiming must persist WORDBOX text/tick changes");
+
+        Set<Long> allKeys = new LinkedHashSet<Long>();
+        for (MidiFixer.PreviewEvent pe : wbEvents) {
+            allKeys.add(Long.valueOf(pe.key()));
+        }
+        List<MidiFixer.SyllableSpec> specs = new ArrayList<MidiFixer.SyllableSpec>();
+        specs.add(new MidiFixer.SyllableSpec(0, 20, MidiFixer.META_WORDBOX,
+                "SOSTITUITA".getBytes(StandardCharsets.ISO_8859_1)));
+        byte[] replaced = MidiFixer.replaceSyllables(prev.baseAfterBytes, allKeys, 0, specs);
+        MidiFixer.PreviewData afterReplace = MidiFixer.buildPreview(replaced, readOpt);
+        assertEquals("SOSTITUITA", afterReplace.beforeText,
+                "replaceSyllables must persist WORDBOX replacements");
+        passed++;
+    }
+
+    private static void testMixageKaraokeFormatsInputAndOutput() throws Exception {
+        // 1. Soft Karaoke output: @KMIDI KARAOKE FILE + @V0100 + \ + / (and \ on 5th line)
+        byte[] fiveLines = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "L1\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "L2\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "L3\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "L4\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "L5".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options karOpt = new MidiFixer.Options();
+        karOpt.outputFormat = MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+        MidiFixer.Result karRes = MidiFixer.fixBytes(fiveLines, karOpt);
+        assertTrue(karRes.modified(), "Soft Karaoke conversion should modify SMF");
+        assertTrue(containsByteSequence(karRes.outputBytes, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                "Soft Karaoke output should include @KMIDI KARAOKE FILE header");
+        assertTrue(containsByteSequence(karRes.outputBytes, "\\L5".getBytes(StandardCharsets.ISO_8859_1)),
+                "Soft Karaoke output should start a new paragraph (\\) after 4 lines");
+        MidiFixer.Options karIn = new MidiFixer.Options();
+        karIn.inputSource = MidiFixer.InputLyricSource.SOFT_KARAOKE;
+        karIn.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData karPrev = MidiFixer.buildPreview(karRes.outputBytes, karIn);
+        assertEquals("L1\nL2\nL3\nL4\nL5", karPrev.afterText,
+                "Soft Karaoke -> Tune1000 round-trip should preserve all 5 lines cleanly");
+
+        // 2. Tune1000 & Generalmusic WX chord formatting + Yamaha XF chord types
+        byte[] withChords = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "D#/F".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "C1+5".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "G1+2+5".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Ciao ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "mondo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options tuneOpt = new MidiFixer.Options();
+        tuneOpt.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData tunePrev = MidiFixer.buildPreview(withChords, tuneOpt);
+        assertEquals(3, tunePrev.hiddenChordCount, "D#/F, C1+5, G1+2+5 (Yamaha XF) must all be recognized as chords");
+        assertTrue(containsByteSequence(tunePrev.baseAfterBytes, "%D#/F".getBytes(StandardCharsets.ISO_8859_1)),
+                "Tune1000 output should prefix chords with %");
+
+        MidiFixer.Options wxOpt = new MidiFixer.Options();
+        wxOpt.outputFormat = MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+        MidiFixer.Result wxRes = MidiFixer.fixBytes(tunePrev.baseAfterBytes, wxOpt);
+        assertTrue(!containsByteSequence(wxRes.outputBytes, "%D#/F".getBytes(StandardCharsets.ISO_8859_1)),
+                "Generalmusic WX output should strip % prefix from chords");
+        assertTrue(containsByteSequence(wxRes.outputBytes, "D#/F".getBytes(StandardCharsets.ISO_8859_1)),
+                "Generalmusic WX output should preserve clean chord text");
+
+        // 3. Solton input (< and %) and Solton output (< + CC 31 + %)
+        byte[] soltonIn = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "<THIS IS AN EXAMPLE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "%Emin".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "<THE END".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options solReadOpt = new MidiFixer.Options();
+        solReadOpt.inputSource = MidiFixer.InputLyricSource.SOLTON;
+        solReadOpt.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData solPrev = MidiFixer.buildPreview(soltonIn, solReadOpt);
+        assertEquals("THIS IS AN EXAMPLE\nTHE END", solPrev.afterText,
+                "Solton < prefixes should become clean line breaks and %Emin hidden as chord");
+        assertEquals(1, solPrev.hiddenChordCount, "Solton %Emin should be recognized as chord");
+
+        MidiFixer.Options solOutOpt = new MidiFixer.Options();
+        solOutOpt.outputFormat = MidiFixer.OutputLyricFormat.SOLTON;
+        MidiFixer.Result solOut = MidiFixer.fixBytes(withChords, solOutOpt);
+        assertTrue(containsByteSequence(solOut.outputBytes, "<Ciao mondo".getBytes(StandardCharsets.ISO_8859_1)),
+                "Solton output should emit < prefixed line events");
+        assertTrue(containsByteSequence(solOut.outputBytes, new byte[]{(byte) 0xB0, 0x1F}),
+                "Solton output should emit CC 31 highlight events");
+        assertTrue(containsByteSequence(solOut.outputBytes, "%D#/F".getBytes(StandardCharsets.ISO_8859_1)),
+                "Solton output should emit % prefixed chord lyric events");
+        passed++;
+    }
+
+    private static boolean containsByteSequence(byte[] haystack, byte[] needle) {
+        if (haystack == null || needle == null || needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     private static void writeVlq(ByteArrayOutputStream out, long value) {

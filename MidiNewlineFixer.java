@@ -67,10 +67,26 @@ public class MidiNewlineFixer extends JFrame {
     private int lastGapMs = 1200;
     private boolean revertingSpinner = false;
     private final JComboBox<String> cmbInputSource = new JComboBox<String>(new String[]{
-            "Auto (WORDBOX -> Lyrics -> Text)", "WORDBOX", "Lyrics (FF 05)", "Text (FF 01)"
+            "Auto (WORDBOX -> Lyrics -> Text)",
+            "WORDBOX / MidiSoft (SysEx)",
+            "Tune1000 (FF 05)",
+            "Soft Karaoke (.kar / FF 01)",
+            "Solton / Ketron (FF 05 <)",
+            "Generalmusic WX (FF 05)",
+            "Yamaha XF (FF 05)",
+            "Lyrics generico (FF 05)",
+            "Text generico (FF 01)"
     });
     private final JComboBox<String> cmbOutputFormat = new JComboBox<String>(new String[]{
-            "Mantieni sorgente", "Lyrics (FF 05)", "Text (FF 01)", "WORDBOX"
+            "Mantieni sorgente",
+            "Tune1000 (SMF 0 / FF 05)",
+            "Soft Karaoke (.kar / FF 01)",
+            "Solton / Ketron (FF 05 < + CC31)",
+            "Generalmusic WX (SMF 0 / FF 05)",
+            "WORDBOX / MidiSoft (SysEx)",
+            "Yamaha XF (SMF 0 / FF 05)",
+            "Lyrics generico (FF 05)",
+            "Text generico (FF 01)"
     });
     private int lastInputSourceIdx = 0;
     private int lastOutputFormatIdx = 0;
@@ -699,16 +715,26 @@ public class MidiNewlineFixer extends JFrame {
     private MidiFixer.InputLyricSource selectedInputSource() {
         int idx = cmbInputSource.getSelectedIndex();
         if (idx == 1) return MidiFixer.InputLyricSource.WORDBOX;
-        if (idx == 2) return MidiFixer.InputLyricSource.LYRIC;
-        if (idx == 3) return MidiFixer.InputLyricSource.TEXT;
+        if (idx == 2) return MidiFixer.InputLyricSource.TUNE1000;
+        if (idx == 3) return MidiFixer.InputLyricSource.SOFT_KARAOKE;
+        if (idx == 4) return MidiFixer.InputLyricSource.SOLTON;
+        if (idx == 5) return MidiFixer.InputLyricSource.GENERALMUSIC_WX;
+        if (idx == 6) return MidiFixer.InputLyricSource.YAMAHA_XF;
+        if (idx == 7) return MidiFixer.InputLyricSource.LYRIC;
+        if (idx == 8) return MidiFixer.InputLyricSource.TEXT;
         return MidiFixer.InputLyricSource.AUTO;
     }
 
     private MidiFixer.OutputLyricFormat selectedOutputFormat() {
         int idx = cmbOutputFormat.getSelectedIndex();
-        if (idx == 1) return MidiFixer.OutputLyricFormat.LYRIC;
-        if (idx == 2) return MidiFixer.OutputLyricFormat.TEXT;
-        if (idx == 3) return MidiFixer.OutputLyricFormat.WORDBOX;
+        if (idx == 1) return MidiFixer.OutputLyricFormat.TUNE1000;
+        if (idx == 2) return MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+        if (idx == 3) return MidiFixer.OutputLyricFormat.SOLTON;
+        if (idx == 4) return MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+        if (idx == 5) return MidiFixer.OutputLyricFormat.WORDBOX;
+        if (idx == 6) return MidiFixer.OutputLyricFormat.YAMAHA_XF;
+        if (idx == 7) return MidiFixer.OutputLyricFormat.LYRIC;
+        if (idx == 8) return MidiFixer.OutputLyricFormat.TEXT;
         return MidiFixer.OutputLyricFormat.KEEP;
     }
 

@@ -137,6 +137,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private final List<SyllableRow> syllables = new ArrayList<SyllableRow>();
     private List<MidiFixer.MidiNote> activeNotes = new ArrayList<MidiFixer.MidiNote>();
     private int defaultLyricTrackIndex = 0;
+    private int defaultLyricMetaType = MidiFixer.META_LYRIC;
     private boolean lyricsReplaced = false;
     private File lastTextDir;
 
@@ -178,11 +179,19 @@ public class SyllableNoteEditorDialog extends JDialog {
             if (!ev.chord && !isKaraokeMetadata(ev)) {
                 if (originalPreviewEvents.isEmpty()) {
                     defaultLyricTrackIndex = ev.trackIndex;
+                    defaultLyricMetaType = ev.metaType;
                 }
                 originalPreviewEvents.add(ev);
                 long key = (((long) ev.trackIndex) << 32) | (ev.eventIndex & 0xFFFFFFFFL);
                 originalEventKeys.add(Long.valueOf(key));
                 syllables.add(new SyllableRow(ev));
+            }
+        }
+        if (originalPreviewEvents.isEmpty() && options != null) {
+            if (options.outputFormat == MidiFixer.OutputLyricFormat.WORDBOX) {
+                defaultLyricMetaType = MidiFixer.META_WORDBOX;
+            } else if (options.outputFormat == MidiFixer.OutputLyricFormat.TEXT) {
+                defaultLyricMetaType = MidiFixer.META_TEXT;
             }
         }
 
@@ -1022,7 +1031,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 SyllableRow r = syllables.get(i);
                 try {
                     byte[] pay = MidiFixer.encodeEditedText(r.displayText);
-                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, MidiFixer.META_LYRIC, pay));
+                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, defaultLyricMetaType, pay));
                 } catch (IllegalArgumentException ex) {
                     if (showEncodingError) {
                         JOptionPane.showMessageDialog(this,
