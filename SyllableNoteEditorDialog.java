@@ -137,6 +137,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private final List<SyllableRow> syllables = new ArrayList<SyllableRow>();
     private List<MidiFixer.MidiNote> activeNotes = new ArrayList<MidiFixer.MidiNote>();
     private int defaultLyricTrackIndex = 0;
+    private int defaultLyricMetaType = MidiFixer.META_LYRIC;
     private boolean lyricsReplaced = false;
     private File lastTextDir;
 
@@ -178,11 +179,19 @@ public class SyllableNoteEditorDialog extends JDialog {
             if (!ev.chord && !isKaraokeMetadata(ev)) {
                 if (originalPreviewEvents.isEmpty()) {
                     defaultLyricTrackIndex = ev.trackIndex;
+                    defaultLyricMetaType = ev.metaType;
                 }
                 originalPreviewEvents.add(ev);
                 long key = (((long) ev.trackIndex) << 32) | (ev.eventIndex & 0xFFFFFFFFL);
                 originalEventKeys.add(Long.valueOf(key));
                 syllables.add(new SyllableRow(ev));
+            }
+        }
+        if (originalPreviewEvents.isEmpty() && options != null) {
+            if (options.outputFormat == MidiFixer.OutputLyricFormat.WORDBOX) {
+                defaultLyricMetaType = MidiFixer.META_WORDBOX;
+            } else if (options.outputFormat == MidiFixer.OutputLyricFormat.TEXT) {
+                defaultLyricMetaType = MidiFixer.META_TEXT;
             }
         }
 
@@ -688,7 +697,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         boolean withPipe = (mode == 0);
 
-        JFileChooser fc = new JFileChooser(lastTextDir);
+        File dir = MidiNewlineFixer.getSavedTextDirectory(lastTextDir);
+        JFileChooser fc = new JFileChooser(dir);
         fc.setDialogTitle("Esporta testo");
         fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
         String baseName = midiTitle;
@@ -696,7 +706,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (dot > 0) {
             baseName = baseName.substring(0, dot);
         }
-        fc.setSelectedFile(new File(lastTextDir, baseName + ".txt"));
+        fc.setSelectedFile(new File(dir, baseName + ".txt"));
         if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
@@ -704,6 +714,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (outFile == null) {
             return;
         }
+        MidiNewlineFixer.saveTextDirectory(outFile.getParentFile());
         if (!outFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
             outFile = new File(outFile.getParentFile(), outFile.getName() + ".txt");
         }
@@ -739,7 +750,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (!stopActiveCellEdit()) {
             return;
         }
-        JFileChooser fc = new JFileChooser(lastTextDir);
+        JFileChooser fc = new JFileChooser(MidiNewlineFixer.getSavedTextDirectory(lastTextDir));
         fc.setDialogTitle("Importa testo");
         fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
@@ -750,6 +761,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             return;
         }
         lastTextDir = inFile.getParentFile();
+        MidiNewlineFixer.saveTextDirectory(lastTextDir);
 
         String rawText;
         try {
@@ -1022,7 +1034,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 SyllableRow r = syllables.get(i);
                 try {
                     byte[] pay = MidiFixer.encodeEditedText(r.displayText);
-                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, MidiFixer.META_LYRIC, pay));
+                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, defaultLyricMetaType, pay));
                 } catch (IllegalArgumentException ex) {
                     if (showEncodingError) {
                         JOptionPane.showMessageDialog(this,

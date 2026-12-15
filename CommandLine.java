@@ -228,14 +228,25 @@ public final class CommandLine {
                 String v = args[++i].trim().toLowerCase(Locale.ROOT);
                 if (v.equals("auto")) {
                     options.inputSource = MidiFixer.InputLyricSource.AUTO;
-                } else if (v.equals("wordbox")) {
+                } else if (v.equals("wordbox") || v.equals("midisoft")) {
                     options.inputSource = MidiFixer.InputLyricSource.WORDBOX;
+                } else if (v.equals("tune1000") || v.equals("tune")) {
+                    options.inputSource = MidiFixer.InputLyricSource.TUNE1000;
+                } else if (v.equals("softkaraoke") || v.equals("soft-karaoke") || v.equals("kar")) {
+                    options.inputSource = MidiFixer.InputLyricSource.SOFT_KARAOKE;
+                } else if (v.equals("solton") || v.equals("ketron")) {
+                    options.inputSource = MidiFixer.InputLyricSource.SOLTON;
+                } else if (v.equals("wx") || v.equals("gem") || v.equals("generalmusic") || v.equals("generalmusic-wx")) {
+                    options.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;
+                } else if (v.equals("xf") || v.equals("yamaha") || v.equals("yamaha-xf")) {
+                    options.inputSource = MidiFixer.InputLyricSource.YAMAHA_XF;
                 } else if (v.equals("lyric") || v.equals("lyrics")) {
                     options.inputSource = MidiFixer.InputLyricSource.LYRIC;
                 } else if (v.equals("text")) {
                     options.inputSource = MidiFixer.InputLyricSource.TEXT;
                 } else {
-                    System.err.println("Errore: valore non valido per " + arg + " (atteso: auto, wordbox, lyric, text)");
+                    System.err.println("Errore: valore non valido per " + arg
+                            + " (atteso: auto, wordbox, tune1000, softkaraoke, solton, wx, xf, lyric, text)");
                     return 2;
                 }
             } else if (arg.equals("-output-format") || arg.equals("--output-format")) {
@@ -246,14 +257,25 @@ public final class CommandLine {
                 String v = args[++i].trim().toLowerCase(Locale.ROOT);
                 if (v.equals("keep")) {
                     options.outputFormat = MidiFixer.OutputLyricFormat.KEEP;
+                } else if (v.equals("tune1000") || v.equals("tune")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+                } else if (v.equals("softkaraoke") || v.equals("soft-karaoke") || v.equals("kar")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+                } else if (v.equals("solton") || v.equals("ketron")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.SOLTON;
+                } else if (v.equals("wx") || v.equals("gem") || v.equals("generalmusic") || v.equals("generalmusic-wx")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+                } else if (v.equals("wordbox") || v.equals("midisoft")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+                } else if (v.equals("xf") || v.equals("yamaha") || v.equals("yamaha-xf")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.YAMAHA_XF;
                 } else if (v.equals("lyric") || v.equals("lyrics")) {
                     options.outputFormat = MidiFixer.OutputLyricFormat.LYRIC;
                 } else if (v.equals("text")) {
                     options.outputFormat = MidiFixer.OutputLyricFormat.TEXT;
-                } else if (v.equals("wordbox")) {
-                    options.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
                 } else {
-                    System.err.println("Errore: valore non valido per " + arg + " (atteso: keep, lyric, text, wordbox)");
+                    System.err.println("Errore: valore non valido per " + arg
+                            + " (atteso: keep, tune1000, softkaraoke, solton, wx, wordbox, xf, lyric, text)");
                     return 2;
                 }
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
@@ -435,8 +457,8 @@ public final class CommandLine {
         System.out.println("  -auto-newline      Inserisce automaticamente 0D nei testi senza a capo");
         System.out.println("  -max-chars <N>     Lunghezza massima riga in caratteri (default: 36, attiva -auto-newline)");
         System.out.println("  -gap-ms <ms>       Pausa minima tra sillabe/note in ms (default: 1200, attiva -auto-newline)");
-        System.out.println("  -input-format <f>  Sorgente testo in input: auto (default: WORDBOX -> lyric -> text), wordbox, lyric, text");
-        System.out.println("  -output-format <f> Formato testo in output: keep (default), lyric, text, wordbox (elimina gli altri formati)");
+        System.out.println("  -input-format <f>  Formato input: auto, wordbox, tune1000, softkaraoke, solton, wx, xf, lyric, text");
+        System.out.println("  -output-format <f> Formato output: keep, tune1000, softkaraoke, solton, wx, wordbox, xf, lyric, text");
         System.out.println("  -uppercase         Converte il testo karaoke in output in TUTTO MAIUSCOLO");
         System.out.println("  -fit-wordbox <txt> Incastra il testo .txt nelle parole '?' del formato WORDBOX");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
