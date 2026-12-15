@@ -386,7 +386,7 @@ public class TextPreviewPanel extends JPanel {
         if (currentPreview.eventCount == 0) {
             summary = fileName + " — Nessun meta-evento testo/lyric con i filtri attuali";
             infoLabel.setForeground(new Color(80, 80, 80));
-        } else if (currentPreview.fixResult.totalFixes() > 0) {
+        } else if (currentPreview.fixResult.modified()) {
             summary = fileName + " — Correzioni: " + currentPreview.fixResult.totalFixes()
                     + " (" + CommandLine.formatDetails(currentPreview.fixResult) + ")"
                     + " | Righe: " + bLines + " -> " + aLines + chordNote;

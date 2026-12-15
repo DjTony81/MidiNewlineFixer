@@ -8,6 +8,7 @@ import javax.sound.midi.MetaMessage;
 import javax.sound.midi.MidiEvent;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
+import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Track;
 
 /**
@@ -36,6 +37,9 @@ public class MidiFixerTest {
         testApplyEditedEventsPreservesTimingAndChords();
         testSplitAndMergeSyllableEventsPreserveTimingAndRunningStatus();
         testCollapseNewlinesAcrossSpacesMixedMetaAndChords();
+        testSpacedChordsAndCrossEventCollapse();
+        testAutoConvertFormat1ToFormat0();
+        testFormat0PreservesMidiPortAndSkipsTruncatedMerge();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -666,6 +670,143 @@ public class MidiFixerTest {
         // Verify idempotence
         MidiFixer.Result second = MidiFixer.fixBytes(prev.baseAfterBytes, new MidiFixer.Options());
         assertEquals(0, second.totalFixes(), "idempotent after fix");
+        passed++;
+    }
+
+    private static void testSpacedChordsAndCrossEventCollapse() throws Exception {
+        // Real .kar pattern (M-Live / Italian karaoke): FF 01 chords with spaces like "B m", "B m7",
+        // "C (9)", "D /F#", "F# aug", "A " interleaved between consecutive FF 05 0D events
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Riga1".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "B m".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "B m7".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "C (9)".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Riga2".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "D /F#".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "F# aug".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "A ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Riga3".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals(6, prev.hiddenChordCount, "all 6 spaced/single FF 01 chords detected");
+        assertEquals("Riga1\nRiga2\nRiga3", prev.afterText, "consecutive 0D across spaced chords collapsed");
+        MidiFixer.Result second = MidiFixer.fixBytes(prev.baseAfterBytes, new MidiFixer.Options());
+        assertEquals(0, second.totalFixes(), "idempotent after spaced-chord collapse");
+        passed++;
+    }
+
+    private static void testAutoConvertFormat1ToFormat0() throws Exception {
+        byte[] track0 = buildTrack(
+                metaEvent(0, 0x03, "SongTitle".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x51, new byte[]{0x07, (byte) 0xA1, 0x20}), // 120 BPM
+                endOfTrack(200)
+        );
+        byte[] track1 = buildTrack(
+                metaEvent(0, 0x03, "Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x01, "C".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(30, 0x05, "Ciao\r".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        );
+        byte[] track2 = buildTrack(
+                metaEvent(0, 0x03, "Melody".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(10, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(30, new byte[]{60, 0}), // running status Note On vel 0 at tick 40
+                metaEvent(20, 0x05, "\rMondo".getBytes(StandardCharsets.ISO_8859_1)), // tick 60
+                endOfTrack(40)
+        );
+        byte[] smfFmt1 = buildSmf(track0, track1, track2);
+        // Append a Yamaha CASM chunk to ensure non-MTrk chunks survive Format 0 conversion
+        ByteArrayOutputStream withCasm = new ByteArrayOutputStream();
+        withCasm.write(smfFmt1);
+        withCasm.write(new byte[]{'C', 'A', 'S', 'M', 0, 0, 0, 4, 1, 2, 3, 4});
+        byte[] input = withCasm.toByteArray();
+
+        MidiFixer.Result res = MidiFixer.fixBytes(input, new MidiFixer.Options());
+        assertTrue(res.validMidi && res.modified(), "Format 1 file modified");
+        assertTrue(res.convertedToFormat0, "convertedToFormat0 flag set");
+        assertEquals(0, ((res.outputBytes[8] & 0xFF) << 8) | (res.outputBytes[9] & 0xFF), "header format is 0");
+        assertEquals(1, ((res.outputBytes[10] & 0xFF) << 8) | (res.outputBytes[11] & 0xFF), "header ntrks is 1");
+
+        // Verify CASM chunk preserved at the end
+        int len = res.outputBytes.length;
+        assertEquals((int) 'C', res.outputBytes[len - 12] & 0xFF, "CASM preserved");
+        assertEquals(4, res.outputBytes[len - 1] & 0xFF, "CASM payload preserved");
+
+        // Verify javax.sound.midi parses the Format 0 output cleanly with 1 track and exact ticks
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(res.outputBytes));
+        assertEquals(1, seq.getTracks().length, "single merged track");
+        assertEquals(200L, seq.getTickLength(), "max track tick preserved");
+
+        // Verify cross-track duplicate 0D collapsed after merging to Format 0
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(res.outputBytes, new MidiFixer.Options());
+        assertEquals("Ciao\nMondo", prev.afterText, "cross-track 0D collapsed in Format 0");
+
+        // Verify idempotency on second pass
+        MidiFixer.Result second = MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options());
+        assertTrue(!second.convertedToFormat0 && !second.modified() && second.totalFixes() == 0,
+                "Format 0 output is idempotent");
+        passed++;
+    }
+
+    private static void testFormat0PreservesMidiPortAndSkipsTruncatedMerge() throws Exception {
+        // 1. Interleaved MIDI Port (FF 21 01) routing across two tracks
+        byte[] tPort0 = buildTrack(
+                metaEvent(0, 0x21, new byte[]{0x00}),
+                rawEvent(10, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(30, new byte[]{(byte) 0x80, 60, 0}), // tick 40
+                endOfTrack(0)
+        );
+        byte[] tPort1 = buildTrack(
+                metaEvent(0, 0x21, new byte[]{0x01}),
+                rawEvent(20, new byte[]{(byte) 0x90, 64, 100}), // tick 20
+                endOfTrack(0)
+        );
+        MidiFixer.Result portRes = MidiFixer.fixBytes(buildSmf(tPort0, tPort1), new MidiFixer.Options());
+        assertTrue(portRes.convertedToFormat0 && portRes.modified(), "port test converted to Format 0");
+        Sequence portSeq = MidiSystem.getSequence(new ByteArrayInputStream(portRes.outputBytes));
+        Track merged = portSeq.getTracks()[0];
+        // Expect port switches: port 0 before tick 10, port 1 before tick 20, port 0 restored before tick 40
+        int activePort = -1;
+        int notesChecked = 0;
+        for (int i = 0; i < merged.size(); i++) {
+            MidiEvent ev = merged.get(i);
+            if (ev.getMessage() instanceof MetaMessage) {
+                MetaMessage mm = (MetaMessage) ev.getMessage();
+                if (mm.getType() == 0x21 && mm.getData().length == 1) {
+                    activePort = mm.getData()[0] & 0xFF;
+                }
+            } else if (ev.getMessage() instanceof ShortMessage) {
+                ShortMessage sm = (ShortMessage) ev.getMessage();
+                if (sm.getData1() == 60) {
+                    assertEquals(0, activePort, "note 60 stays on port 0");
+                    notesChecked++;
+                } else if (sm.getData1() == 64) {
+                    assertEquals(1, activePort, "note 64 stays on port 1");
+                    notesChecked++;
+                }
+            }
+        }
+        assertEquals(3, notesChecked, "all 3 notes checked with correct MIDI port");
+
+        // 2. Truncated/unparseable track must NOT be silently dropped by Format 0 merge
+        byte[] goodTrack = buildTrack(
+                metaEvent(0, 0x05, "Ciao\r\nMondo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] brokenTrack = new byte[]{0x00, (byte) 0x90, 60}; // truncated Note On (missing velocity byte)
+        MidiFixer.Result truncRes = MidiFixer.fixBytes(buildSmf(goodTrack, brokenTrack), new MidiFixer.Options());
+        assertTrue(truncRes.validMidi && !truncRes.convertedToFormat0, "skips Format 0 merge on truncated track");
+        assertEquals(1, truncRes.lyricFixes, "still fixes valid track");
+        // Broken track's raw bytes preserved verbatim
+        int tl = truncRes.outputBytes.length;
+        assertEquals((int) 0x90, truncRes.outputBytes[tl - 2] & 0xFF, "truncated track byte preserved");
+        assertEquals(60, truncRes.outputBytes[tl - 1] & 0xFF, "truncated track tail preserved");
         passed++;
     }
 
