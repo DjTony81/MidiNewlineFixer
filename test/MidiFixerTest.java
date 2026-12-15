@@ -1518,6 +1518,35 @@ public class MidiFixerTest {
         assertEquals("Seconda", new String(wbEvents.get(1).payload, StandardCharsets.ISO_8859_1),
                 "Second WORDBOX line event must contain 'Seconda'");
 
+        // Verify per-syllable CC 31 (B0 1F) highlights are emitted for "Prima " (6), "riga" (10), "Seconda" (7)
+        assertTrue(containsByteSequence(prev.baseAfterBytes, new byte[]{(byte) 0xB0, 0x1F, 0x06}),
+                "WORDBOX export must emit CC31=6 for first syllable 'Prima '");
+        assertTrue(containsByteSequence(prev.baseAfterBytes, new byte[]{(byte) 0xB0, 0x1F, 0x0A}),
+                "WORDBOX export must emit CC31=10 for second syllable 'riga'");
+        assertTrue(containsByteSequence(prev.baseAfterBytes, new byte[]{(byte) 0xB0, 0x1F, 0x07}),
+                "WORDBOX export must emit CC31=7 for 'Seconda'");
+
+        // Verify round-trip WORDBOX -> Tune1000 recovers all 3 syllables with exact ticks!
+        MidiFixer.Options rtOpt = new MidiFixer.Options();
+        rtOpt.inputSource = MidiFixer.InputLyricSource.WORDBOX;
+        rtOpt.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData rtPrev = MidiFixer.buildPreview(prev.baseAfterBytes, rtOpt);
+        List<MidiFixer.PreviewEvent> rtLyrics = new ArrayList<MidiFixer.PreviewEvent>();
+        for (MidiFixer.PreviewEvent pe : rtPrev.afterEvents) {
+            if (!pe.chord && pe.metaType == MidiFixer.META_LYRIC) {
+                rtLyrics.add(pe);
+            }
+        }
+        assertEquals(3, rtLyrics.size(), "WORDBOX -> Tune1000 round-trip must recover all 3 syllables via CC31");
+        assertEquals("Prima ", new String(rtLyrics.get(0).payload, StandardCharsets.ISO_8859_1),
+                "Round-trip syllable 0");
+        assertEquals("riga\r", new String(rtLyrics.get(1).payload, StandardCharsets.ISO_8859_1),
+                "Round-trip syllable 1");
+        assertEquals("Seconda", new String(rtLyrics.get(2).payload, StandardCharsets.ISO_8859_1),
+                "Round-trip syllable 2");
+        assertTrue(rtLyrics.get(1).tick > rtLyrics.get(0).tick,
+                "Round-trip syllable 1 must preserve later tick than syllable 0");
+
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
         overrides.put(Long.valueOf(wbEvents.get(0).key()), "MODIFICATA riga\r".getBytes(StandardCharsets.ISO_8859_1));
         Set<Long> removed = new LinkedHashSet<Long>();
