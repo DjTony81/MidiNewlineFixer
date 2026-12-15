@@ -1037,10 +1037,10 @@ public class MidiFixerTest {
         String singlePipe = SyllableNoteEditorDialog.formatLyricsForExport(singlePerLine, true);
         assertEquals(singlePerLine, SyllableNoteEditorDialog.parseImportedLyrics(singlePipe),
                 "Single-syllable-per-line delimited export should round-trip without splitting words");
-        java.util.List<String> literalPipe = Arrays.asList("A|B", "C");
+        java.util.List<String> literalPipe = Arrays.asList("A|B", "C\\", "D");
         String escPipe = SyllableNoteEditorDialog.formatLyricsForExport(literalPipe, true);
         assertEquals(literalPipe, SyllableNoteEditorDialog.parseImportedLyrics(escPipe),
-                "Literal pipe character should round-trip cleanly");
+                "Literal pipe and trailing backslash should round-trip cleanly");
 
         // 1c. Karaoke metadata header detection
         MidiFixer.PreviewEvent karHeader = new MidiFixer.PreviewEvent(

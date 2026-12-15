@@ -904,7 +904,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 sb.append(norm);
                 continue;
             }
-            String safe = norm.replace("|", "\\|");
+            String safe = norm.replace("\\", "\\\\").replace("|", "\\|");
             if (safe.startsWith("\n")) {
                 sb.append(safe);
                 atLineStart = safe.endsWith("\n");
@@ -925,7 +925,13 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     private static boolean hasUnescapedPipe(String s) {
         for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) == '|' && (i == 0 || s.charAt(i - 1) != '\\')) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char next = s.charAt(i + 1);
+                if (next == '\\' || next == '|') {
+                    i++;
+                }
+            } else if (c == '|') {
                 return true;
             }
         }
@@ -937,9 +943,14 @@ public class SyllableNoteEditorDialog extends JDialog {
         StringBuilder cur = new StringBuilder();
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
-            if (c == '\\' && i + 1 < line.length() && line.charAt(i + 1) == '|') {
-                cur.append('|');
-                i++;
+            if (c == '\\' && i + 1 < line.length()) {
+                char next = line.charAt(i + 1);
+                if (next == '|' || next == '\\') {
+                    cur.append(next);
+                    i++;
+                } else {
+                    cur.append(c);
+                }
             } else if (c == '|') {
                 if (cur.length() > 0) {
                     parts.add(cur.toString());
