@@ -184,7 +184,7 @@ public class WordBoxFitDialog extends JDialog {
     }
 
     private void loadTextFile() {
-        JFileChooser fc = new JFileChooser(lastDirectory);
+        JFileChooser fc = new JFileChooser(MidiNewlineFixer.getSavedTextDirectory(lastDirectory));
         fc.setDialogTitle("Carica testo canzone (.txt)");
         fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
@@ -195,6 +195,7 @@ public class WordBoxFitDialog extends JDialog {
             return;
         }
         lastDirectory = file.getParentFile();
+        MidiNewlineFixer.saveTextDirectory(lastDirectory);
         try {
             byte[] raw = Files.readAllBytes(file.toPath());
             String text = decodeTextBytes(raw);

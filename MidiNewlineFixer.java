@@ -18,6 +18,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.prefs.Preferences;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -110,6 +111,130 @@ public class MidiNewlineFixer extends JFrame {
     private final List<CommandLine.FileEntry> rowEntries = new ArrayList<CommandLine.FileEntry>();
     private final TextPreviewPanel previewPanel = new TextPreviewPanel();
 
+    private static final String PREF_LAST_DIR = "lastDirectory";
+    private static final String PREF_LAST_SOURCE = "lastSourcePath";
+    private static final String PREF_LAST_OUTPUT_DIR = "lastOutputDir";
+    private static final String PREF_LAST_TEXT_DIR = "lastTextDir";
+
+    private static Preferences prefs() {
+        try {
+            return Preferences.userNodeForPackage(MidiNewlineFixer.class);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static File getSavedTextDirectory(File fallback) {
+        Preferences p = prefs();
+        if (p != null) {
+            String saved = p.get(PREF_LAST_TEXT_DIR, "");
+            if (saved != null && !saved.isEmpty()) {
+                File dir = new File(saved);
+                if (dir.isDirectory()) {
+                    return dir;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    static void saveTextDirectory(File dir) {
+        if (dir == null) {
+            return;
+        }
+        File d = dir.isDirectory() ? dir : dir.getParentFile();
+        if (d == null) {
+            return;
+        }
+        Preferences p = prefs();
+        if (p != null) {
+            try {
+                p.put(PREF_LAST_TEXT_DIR, d.getAbsolutePath());
+                p.flush();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void saveLastDirectory(File dir) {
+        if (dir == null) {
+            return;
+        }
+        File d = dir.isDirectory() ? dir : dir.getParentFile();
+        if (d == null) {
+            return;
+        }
+        lastDirectory = d;
+        Preferences p = prefs();
+        if (p != null) {
+            try {
+                p.put(PREF_LAST_DIR, d.getAbsolutePath());
+                p.flush();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void saveLastSourcePath(String path) {
+        Preferences p = prefs();
+        if (p != null) {
+            try {
+                if (path == null || path.trim().isEmpty()) {
+                    p.remove(PREF_LAST_SOURCE);
+                } else {
+                    p.put(PREF_LAST_SOURCE, path.trim());
+                }
+                p.flush();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void saveLastOutputDir(String path) {
+        Preferences p = prefs();
+        if (p != null) {
+            try {
+                if (path == null || path.trim().isEmpty()) {
+                    p.remove(PREF_LAST_OUTPUT_DIR);
+                } else {
+                    p.put(PREF_LAST_OUTPUT_DIR, path.trim());
+                }
+                p.flush();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void restoreSavedPaths() {
+        Preferences p = prefs();
+        if (p == null) {
+            return;
+        }
+        String savedDir = p.get(PREF_LAST_DIR, "");
+        if (savedDir != null && !savedDir.isEmpty()) {
+            File d = new File(savedDir);
+            if (d.isDirectory()) {
+                lastDirectory = d;
+            }
+        }
+        String savedSrc = p.get(PREF_LAST_SOURCE, "");
+        if (savedSrc != null && !savedSrc.isEmpty()) {
+            File f = new File(savedSrc);
+            if (f.exists()) {
+                sourceField.setText(savedSrc);
+                if (lastDirectory == null) {
+                    lastDirectory = f.isDirectory() ? f : f.getParentFile();
+                }
+                if (f.isFile()) {
+                    updatePreview(f.toPath());
+                }
+            }
+        }
+        String savedOut = p.get(PREF_LAST_OUTPUT_DIR, "");
+        if (savedOut != null && !savedOut.isEmpty()) {
+            File outDir = new File(savedOut);
+            if (outDir.isDirectory()) {
+                outputDirField.setText(savedOut);
+            }
+        }
+    }
+
     private SwingWorker<Void, RowResult> activeWorker;
     private File lastDirectory;
     private CommandLine.FileEntry previewedEntry;
@@ -165,6 +290,8 @@ public class MidiNewlineFixer extends JFrame {
         installDropTarget(resultsTable);
         installDropTarget(sourceField);
         installDropTarget(previewPanel);
+
+        restoreSavedPaths();
 
         pack();
         setLocationRelativeTo(null);
@@ -317,7 +444,10 @@ public class MidiNewlineFixer extends JFrame {
         btnBrowseFile.addActionListener(e -> chooseFile());
         btnBrowseDir.addActionListener(e -> chooseDirectory(sourceField, "Seleziona cartella sorgente"));
         btnBrowseOut.addActionListener(e -> chooseDirectory(outputDirField, "Seleziona cartella di output"));
-        btnClearOut.addActionListener(e -> outputDirField.setText(""));
+        btnClearOut.addActionListener(e -> {
+            outputDirField.setText("");
+            saveLastOutputDir("");
+        });
 
         btnAnalyze.addActionListener(e -> startProcessing(true));
         btnFix.addActionListener(e -> startProcessing(false));
@@ -349,6 +479,10 @@ public class MidiNewlineFixer extends JFrame {
                 if (!txt.isEmpty()) {
                     try {
                         Path p = Paths.get(txt);
+                        if (java.nio.file.Files.exists(p)) {
+                            saveLastDirectory(p.toFile());
+                            saveLastSourcePath(txt);
+                        }
                         if (java.nio.file.Files.isRegularFile(p)) {
                             resultsTable.clearSelection();
                             updatePreview(p);
@@ -467,21 +601,37 @@ public class MidiNewlineFixer extends JFrame {
                 "mid", "midi", "kar", "rmi", "sty", "prs", "sst"));
         if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             File f = fc.getSelectedFile();
-            lastDirectory = f.getParentFile();
+            saveLastDirectory(f.getParentFile());
             sourceField.setText(f.getAbsolutePath());
+            saveLastSourcePath(f.getAbsolutePath());
             resultsTable.clearSelection();
             updatePreview(f.toPath());
         }
     }
 
     private void chooseDirectory(JTextField targetField, String title) {
-        JFileChooser fc = new JFileChooser(lastDirectory);
+        File startDir = lastDirectory;
+        String current = targetField.getText().trim();
+        if (!current.isEmpty()) {
+            File cf = new File(current);
+            if (cf.isDirectory()) {
+                startDir = cf;
+            } else if (cf.getParentFile() != null && cf.getParentFile().isDirectory()) {
+                startDir = cf.getParentFile();
+            }
+        }
+        JFileChooser fc = new JFileChooser(startDir);
         fc.setDialogTitle(title);
         fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             File d = fc.getSelectedFile();
-            lastDirectory = d;
+            saveLastDirectory(d);
             targetField.setText(d.getAbsolutePath());
+            if (targetField == sourceField) {
+                saveLastSourcePath(d.getAbsolutePath());
+            } else if (targetField == outputDirField) {
+                saveLastOutputDir(d.getAbsolutePath());
+            }
         }
     }
 
@@ -497,9 +647,10 @@ public class MidiNewlineFixer extends JFrame {
                                 .getTransferData(DataFlavor.javaFileListFlavor);
                         if (files != null && !files.isEmpty()) {
                             File first = files.get(0);
-                            lastDirectory = first.isDirectory() ? first : first.getParentFile();
+                            saveLastDirectory(first.isDirectory() ? first : first.getParentFile());
                             if (files.size() == 1) {
                                 sourceField.setText(first.getAbsolutePath());
+                                saveLastSourcePath(first.getAbsolutePath());
                                 if (first.isFile() && !busy) {
                                     resultsTable.clearSelection();
                                     updatePreview(first.toPath());
@@ -564,6 +715,11 @@ public class MidiNewlineFixer extends JFrame {
         if (inputs.isEmpty()) {
             return;
         }
+        saveLastDirectory(inputs.get(0).toFile());
+        if (addedSingle) {
+            saveLastSourcePath(srcText);
+        }
+        saveLastOutputDir(outputDirField.getText().trim());
 
         final String outText = outputDirField.getText().trim();
         final Path outDir = outText.isEmpty() ? null : Paths.get(outText);

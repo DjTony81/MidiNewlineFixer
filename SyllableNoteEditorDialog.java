@@ -697,7 +697,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         boolean withPipe = (mode == 0);
 
-        JFileChooser fc = new JFileChooser(lastTextDir);
+        File dir = MidiNewlineFixer.getSavedTextDirectory(lastTextDir);
+        JFileChooser fc = new JFileChooser(dir);
         fc.setDialogTitle("Esporta testo");
         fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
         String baseName = midiTitle;
@@ -705,7 +706,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (dot > 0) {
             baseName = baseName.substring(0, dot);
         }
-        fc.setSelectedFile(new File(lastTextDir, baseName + ".txt"));
+        fc.setSelectedFile(new File(dir, baseName + ".txt"));
         if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
@@ -713,6 +714,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (outFile == null) {
             return;
         }
+        MidiNewlineFixer.saveTextDirectory(outFile.getParentFile());
         if (!outFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
             outFile = new File(outFile.getParentFile(), outFile.getName() + ".txt");
         }
@@ -748,7 +750,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (!stopActiveCellEdit()) {
             return;
         }
-        JFileChooser fc = new JFileChooser(lastTextDir);
+        JFileChooser fc = new JFileChooser(MidiNewlineFixer.getSavedTextDirectory(lastTextDir));
         fc.setDialogTitle("Importa testo");
         fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
@@ -759,6 +761,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             return;
         }
         lastTextDir = inFile.getParentFile();
+        MidiNewlineFixer.saveTextDirectory(lastTextDir);
 
         String rawText;
         try {
