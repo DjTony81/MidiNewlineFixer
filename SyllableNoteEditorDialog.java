@@ -801,9 +801,17 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
 
         List<Long> targetTicks = computeImportedTicks(tokens.size(), mapToNotes);
+        List<Integer> prevTracks = new ArrayList<Integer>(syllables.size());
+        if (!mapToNotes) {
+            for (int i = 0; i < syllables.size(); i++) {
+                prevTracks.add(Integer.valueOf(syllables.get(i).trackIndex));
+            }
+        }
         syllables.clear();
         for (int i = 0; i < tokens.size(); i++) {
-            syllables.add(new SyllableRow(defaultLyricTrackIndex, targetTicks.get(i).longValue(), tokens.get(i)));
+            int trk = (!mapToNotes && i < prevTracks.size())
+                    ? prevTracks.get(i).intValue() : defaultLyricTrackIndex;
+            syllables.add(new SyllableRow(trk, targetTicks.get(i).longValue(), tokens.get(i)));
         }
         lyricsReplaced = true;
         dirty = true;
@@ -1003,7 +1011,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 SyllableRow r = syllables.get(i);
                 try {
                     byte[] pay = MidiFixer.encodeEditedText(r.displayText);
-                    specs.add(new MidiFixer.SyllableSpec(r.tick, MidiFixer.META_LYRIC, pay));
+                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, MidiFixer.META_LYRIC, pay));
                 } catch (IllegalArgumentException ex) {
                     if (showEncodingError) {
                         JOptionPane.showMessageDialog(this,

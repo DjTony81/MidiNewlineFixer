@@ -1032,6 +1032,24 @@ public class MidiFixerTest {
         java.util.List<String> parsedPipe = SyllableNoteEditorDialog.parseImportedLyrics(withPipe);
         assertEquals(origSyllables, parsedPipe, "Round-trip pipe lyrics should match exactly");
 
+        // 1b. Single multi-word syllable per line and literal '|' round-trip
+        java.util.List<String> singlePerLine = Arrays.asList("Prima riga", "\nSeconda riga");
+        String singlePipe = SyllableNoteEditorDialog.formatLyricsForExport(singlePerLine, true);
+        assertEquals(singlePerLine, SyllableNoteEditorDialog.parseImportedLyrics(singlePipe),
+                "Single-syllable-per-line delimited export should round-trip without splitting words");
+        java.util.List<String> literalPipe = Arrays.asList("A|B", "C");
+        String escPipe = SyllableNoteEditorDialog.formatLyricsForExport(literalPipe, true);
+        assertEquals(literalPipe, SyllableNoteEditorDialog.parseImportedLyrics(escPipe),
+                "Literal pipe character should round-trip cleanly");
+
+        // 1c. Karaoke metadata header detection
+        MidiFixer.PreviewEvent karHeader = new MidiFixer.PreviewEvent(
+                0, 0, 0, 0, MidiFixer.META_TEXT, false, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1));
+        MidiFixer.PreviewEvent normalLyric = new MidiFixer.PreviewEvent(
+                0, 0, 1, 1, MidiFixer.META_LYRIC, false, "Ciao".getBytes(StandardCharsets.ISO_8859_1));
+        assertTrue(SyllableNoteEditorDialog.isKaraokeMetadata(karHeader), "Karaoke @K header detected as metadata");
+        assertTrue(!SyllableNoteEditorDialog.isKaraokeMetadata(normalLyric), "Normal lyric not metadata");
+
         // 2. Plain text export and import (word-per-syllable with newline prefix on line 2+)
         String plain = SyllableNoteEditorDialog.formatLyricsForExport(origSyllables, false);
         assertEquals("Ciao \nmondo", plain, "Plain text export");

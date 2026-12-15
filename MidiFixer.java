@@ -2765,11 +2765,17 @@ public final class MidiFixer {
     }
 
     public static final class SyllableSpec {
+        public final int trackIndex;
         public final long tick;
         public final int metaType;
         public final byte[] payload;
 
         public SyllableSpec(long tick, int metaType, byte[] payload) {
+            this(-1, tick, metaType, payload);
+        }
+
+        public SyllableSpec(int trackIndex, long tick, int metaType, byte[] payload) {
+            this.trackIndex = trackIndex;
             this.tick = Math.max(0L, tick);
             this.metaType = metaType;
             this.payload = (payload != null) ? payload : new byte[0];
@@ -2929,8 +2935,17 @@ public final class MidiFixer {
                 }
             }
         }
-        boolean hasInsertionsForTrack = (trackIndex == insertTrackIndex
-                && insertions != null && !insertions.isEmpty());
+        List<SyllableSpec> trackInsertions = new ArrayList<SyllableSpec>();
+        if (insertions != null) {
+            for (int i = 0; i < insertions.size(); i++) {
+                SyllableSpec spec = insertions.get(i);
+                int targetTrk = (spec.trackIndex >= 0) ? spec.trackIndex : insertTrackIndex;
+                if (targetTrk == trackIndex) {
+                    trackInsertions.add(spec);
+                }
+            }
+        }
+        boolean hasInsertionsForTrack = !trackInsertions.isEmpty();
         if (moveMap.isEmpty() && !hasRemovalsForTrack && !hasInsertionsForTrack) {
             return Arrays.copyOfRange(data, start, end);
         }
@@ -3079,8 +3094,8 @@ public final class MidiFixer {
         }
 
         if (hasInsertionsForTrack) {
-            for (int i = 0; i < insertions.size(); i++) {
-                SyllableSpec spec = insertions.get(i);
+            for (int i = 0; i < trackInsertions.size(); i++) {
+                SyllableSpec spec = trackInsertions.get(i);
                 EditTrackEvent ins = new EditTrackEvent();
                 ins.tick = spec.tick;
                 ins.origEventIndex = eventIndex + i;
