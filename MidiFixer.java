@@ -1666,6 +1666,217 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
+    private static class SoltonScanEvent {
+        long tick;
+        int order;
+        byte[] raw;
+        boolean isLine;
+        byte[] lineText;
+        boolean isCc31;
+        int cc31Val;
+        boolean dropped;
+    }
+
+    /**
+     * Espande le righe Solton ("<RIGA") usando gli eventi di highlight CC 31 (B0 1F val)
+     * in sillabe temporizzate al tick esatto di ciascun highlight, rimuovendo i vecchi CC 31
+     * così che l'export verso altri formati mantenga la sincronizzazione sillabica e la
+     * riesportazione in Solton non duplichi i CC 31.
+     */
+    private static byte[] expandSoltonLinesFromTrack(byte[] trackBytes, int targetMetaType) {
+        List<SoltonScanEvent> list = new ArrayList<SoltonScanEvent>();
+        int pos = 0;
+        int end = trackBytes.length;
+        int runningStatus = 0;
+        long absTick = 0;
+        boolean anyLineWithCc31 = false;
+        boolean anyCc31 = false;
+        int order = 0;
+
+        while (pos < end) {
+            VlqResult delta = readVlq(trackBytes, pos, end);
+            if (!delta.ok) {
+                return trackBytes;
+            }
+            absTick += delta.value;
+            pos = delta.nextPos;
+            if (pos >= end) {
+                return trackBytes;
+            }
+            int b = trackBytes[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    return trackBytes;
+                }
+                int metaType = trackBytes[pos + 1] & 0xFF;
+                VlqResult lenRes = readVlq(trackBytes, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    return trackBytes;
+                }
+                int payloadStart = lenRes.nextPos;
+                int nextPos = payloadStart + (int) lenRes.value;
+                SoltonScanEvent ev = new SoltonScanEvent();
+                ev.tick = absTick;
+                ev.order = order++;
+                ev.raw = Arrays.copyOfRange(trackBytes, pos, nextPos);
+                if (metaType == targetMetaType && lenRes.value >= 2
+                        && trackBytes[payloadStart] == '<'
+                        && isWin1252Letter(trackBytes[payloadStart + 1] & 0xFF)) {
+                    ev.isLine = true;
+                    ev.lineText = Arrays.copyOfRange(trackBytes, payloadStart + 1, nextPos);
+                }
+                list.add(ev);
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(trackBytes, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    return trackBytes;
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                SoltonScanEvent ev = new SoltonScanEvent();
+                ev.tick = absTick;
+                ev.order = order++;
+                ev.raw = Arrays.copyOfRange(trackBytes, pos, nextPos);
+                list.add(ev);
+                pos = nextPos;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    return trackBytes;
+                }
+                SoltonScanEvent ev = new SoltonScanEvent();
+                ev.tick = absTick;
+                ev.order = order++;
+                ev.raw = Arrays.copyOfRange(trackBytes, pos, nextPos);
+                if (b == 0xB0 && dataBytes == 2 && (trackBytes[pos + 1] & 0xFF) == 0x1F) {
+                    ev.isCc31 = true;
+                    ev.cc31Val = trackBytes[pos + 2] & 0xFF;
+                    anyCc31 = true;
+                }
+                list.add(ev);
+                pos = nextPos;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    return trackBytes;
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    return trackBytes;
+                }
+                byte[] full = new byte[1 + dataBytes];
+                full[0] = (byte) runningStatus;
+                System.arraycopy(trackBytes, pos, full, 1, dataBytes);
+                SoltonScanEvent ev = new SoltonScanEvent();
+                ev.tick = absTick;
+                ev.order = order++;
+                ev.raw = full;
+                if (runningStatus == 0xB0 && dataBytes == 2 && (trackBytes[pos] & 0xFF) == 0x1F) {
+                    ev.isCc31 = true;
+                    ev.cc31Val = trackBytes[pos + 1] & 0xFF;
+                    anyCc31 = true;
+                }
+                list.add(ev);
+                pos = nextPos;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    return trackBytes;
+                }
+                SoltonScanEvent ev = new SoltonScanEvent();
+                ev.tick = absTick;
+                ev.order = order++;
+                ev.raw = Arrays.copyOfRange(trackBytes, pos, nextPos);
+                list.add(ev);
+                pos = nextPos;
+            }
+        }
+
+        if (!anyCc31) {
+            return trackBytes;
+        }
+
+        boolean emittedAnyLine = false;
+        for (int i = 0; i < list.size(); i++) {
+            SoltonScanEvent ev = list.get(i);
+            if (!ev.isLine) {
+                continue;
+            }
+            List<SoltonScanEvent> highlights = new ArrayList<SoltonScanEvent>();
+            for (int j = i + 1; j < list.size(); j++) {
+                SoltonScanEvent next = list.get(j);
+                if (next.isLine) {
+                    break;
+                }
+                if (next.isCc31) {
+                    if (next.cc31Val == 0) {
+                        next.dropped = true;
+                        break;
+                    }
+                    highlights.add(next);
+                }
+            }
+            if (highlights.isEmpty()) {
+                emittedAnyLine = true;
+                continue;
+            }
+            anyLineWithCc31 = true;
+            ev.dropped = true;
+            byte[] line = ev.lineText;
+            int consumed = 0;
+            for (int h = 0; h < highlights.size(); h++) {
+                SoltonScanEvent hl = highlights.get(h);
+                int targetEnd = Math.min(hl.cc31Val, line.length);
+                if (h == highlights.size() - 1 && targetEnd < line.length) {
+                    targetEnd = line.length;
+                }
+                if (targetEnd <= consumed) {
+                    hl.dropped = true;
+                    continue;
+                }
+                ByteArrayOutputStream np = new ByteArrayOutputStream((targetEnd - consumed) + 1);
+                if (emittedAnyLine && consumed == 0) {
+                    np.write(CR);
+                }
+                np.write(line, consumed, targetEnd - consumed);
+                byte[] pay = np.toByteArray();
+                ByteArrayOutputStream metaRaw = new ByteArrayOutputStream(pay.length + 6);
+                metaRaw.write(0xFF);
+                metaRaw.write(targetMetaType);
+                writeVlq(metaRaw, pay.length);
+                metaRaw.write(pay, 0, pay.length);
+                hl.raw = metaRaw.toByteArray();
+                hl.isCc31 = false;
+                consumed = targetEnd;
+            }
+            emittedAnyLine = true;
+        }
+
+        if (!anyLineWithCc31) {
+            return trackBytes;
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(trackBytes.length + 64);
+        long prevTick = 0;
+        for (SoltonScanEvent ev : list) {
+            if (ev.dropped) {
+                continue;
+            }
+            long dt = Math.max(0L, ev.tick - prevTick);
+            writeVlq(out, dt);
+            out.write(ev.raw, 0, ev.raw.length);
+            prevTick = ev.tick;
+        }
+        return out.toByteArray();
+    }
+
     private static byte[] convertMetaLyricsToSolton(byte[] trackBytes) {
         // Parse into timed events so we can group each lyric line into FF 05 "<LINE" + B0 1F <hilite>
         List<EditTrackEvent> events = new ArrayList<EditTrackEvent>();
@@ -2082,9 +2293,12 @@ public final class MidiFixer {
                 || (baseIn == InputLyricSource.LYRIC && resolvedOut != OutputLyricFormat.LYRIC)
                 || (baseIn == InputLyricSource.TEXT && resolvedOut != OutputLyricFormat.TEXT);
 
-        if (baseIn == InputLyricSource.WORDBOX || hasOtherSources || formatChanges) {
+        if (baseIn == InputLyricSource.WORDBOX || hasOtherSources || formatChanges || resolvedIn == InputLyricSource.SOLTON || srcInfo.hasSolton) {
             int targetMetaType = isTextOutputFormat(resolvedOut) ? META_TEXT : META_LYRIC;
             byte[] normalized = normalizeTrackSourcesForFix(data, start, end, resolvedIn, resolvedOut, targetMetaType);
+            if (resolvedIn == InputLyricSource.SOLTON || srcInfo.hasSolton) {
+                normalized = expandSoltonLinesFromTrack(normalized, targetMetaType);
+            }
             Options eff = options.copy();
             eff.fixLyric = (targetMetaType == META_LYRIC);
             eff.fixText = (targetMetaType == META_TEXT);
