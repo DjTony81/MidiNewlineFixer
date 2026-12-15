@@ -1371,6 +1371,10 @@ public class MidiFixerTest {
         assertTrue(fit.matchedSlots >= 7, "all 7 lyric slots matched (got " + fit.matchedSlots + ")");
         assertTrue(fit.previewText.contains("Tutta vita cu tte"), "line 1 fitted");
         assertTrue(fit.previewText.contains("l'amore"), "2:1 merged word fitted");
+        int veroInputPos = userLyrics.indexOf("vero");
+        int veroPreviewPos = fit.findPreviewOffsetForInputOffset(veroInputPos);
+        assertEquals(fit.previewText.indexOf("vero"), veroPreviewPos,
+                "findPreviewOffsetForInputOffset maps edited word to preview offset");
 
         // Resulting MIDI must be valid SMF with notes intact and now detected as valid WORDBOX
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(fit.outputBytes));

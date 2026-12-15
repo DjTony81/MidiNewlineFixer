@@ -3928,10 +3928,21 @@ public final class MidiFixer {
         public final int nearMatches;
         public final int unmatchedSlots;
         public final String previewText;
+        final int[] wordInputStarts;
+        final int[] wordInputEnds;
+        final int[] wordPreviewOffsets;
 
         WordBoxFitResult(boolean ok, String error, byte[] outputBytes, int totalSlots,
                          int matchedSlots, int exactMatches, int nearMatches, int unmatchedSlots,
                          String previewText) {
+            this(ok, error, outputBytes, totalSlots, matchedSlots, exactMatches, nearMatches,
+                    unmatchedSlots, previewText, null, null, null);
+        }
+
+        WordBoxFitResult(boolean ok, String error, byte[] outputBytes, int totalSlots,
+                         int matchedSlots, int exactMatches, int nearMatches, int unmatchedSlots,
+                         String previewText, int[] wordInputStarts, int[] wordInputEnds,
+                         int[] wordPreviewOffsets) {
             this.ok = ok;
             this.error = error;
             this.outputBytes = outputBytes;
@@ -3941,6 +3952,52 @@ public final class MidiFixer {
             this.nearMatches = nearMatches;
             this.unmatchedSlots = unmatchedSlots;
             this.previewText = previewText;
+            this.wordInputStarts = wordInputStarts;
+            this.wordInputEnds = wordInputEnds;
+            this.wordPreviewOffsets = wordPreviewOffsets;
+        }
+
+        /**
+         * Restituisce l'offset caratteri in {@code previewText} corrispondente
+         * alla posizione {@code inputOffset} nel testo sorgente modificato dall'utente.
+         */
+        public int findPreviewOffsetForInputOffset(int inputOffset) {
+            if (previewText == null || previewText.isEmpty()
+                    || wordInputStarts == null || wordPreviewOffsets == null
+                    || wordInputStarts.length == 0) {
+                return 0;
+            }
+            int wCount = wordInputStarts.length;
+            int clamped = Math.max(0, inputOffset);
+            int nearest = 0;
+            int bestDist = Integer.MAX_VALUE;
+            for (int w = 0; w < wCount; w++) {
+                int s = wordInputStarts[w];
+                int e = wordInputEnds[w];
+                if (clamped >= s && clamped <= e) {
+                    nearest = w;
+                    break;
+                }
+                int d = (clamped < s) ? (s - clamped) : (clamped - e);
+                if (d < bestDist) {
+                    bestDist = d;
+                    nearest = w;
+                }
+            }
+            if (wordPreviewOffsets[nearest] >= 0) {
+                return Math.min(wordPreviewOffsets[nearest], previewText.length());
+            }
+            for (int delta = 1; delta < wCount; delta++) {
+                int left = nearest - delta;
+                if (left >= 0 && wordPreviewOffsets[left] >= 0) {
+                    return Math.min(wordPreviewOffsets[left], previewText.length());
+                }
+                int right = nearest + delta;
+                if (right < wCount && wordPreviewOffsets[right] >= 0) {
+                    return Math.min(wordPreviewOffsets[right], previewText.length());
+                }
+            }
+            return 0;
         }
     }
 
@@ -3952,6 +4009,9 @@ public final class MidiFixer {
         final boolean isLineStart;
         String replacement;
         boolean exactMatch;
+        int firstWordIndex = -1;
+        int lastWordIndex = -1;
+        int previewOffset = -1;
 
         WbSlot(int trackIndex, int eventIndex, int startInText, int qLen, boolean isLineStart) {
             this.trackIndex = trackIndex;
@@ -3967,13 +4027,17 @@ public final class MidiFixer {
         final int rawLen;
         final int cleanLen;
         final boolean isLineStart;
+        final int inputStart;
+        final int inputEnd;
 
-        WbTextWord(String text, boolean isLineStart) {
+        WbTextWord(String text, boolean isLineStart, int inputStart, int inputEnd) {
             this.text = text;
             this.rawLen = text.length();
             String stripped = stripOuterPunct(text);
             this.cleanLen = stripped.length() > 0 ? stripped.length() : this.rawLen;
             this.isLineStart = isLineStart;
+            this.inputStart = inputStart;
+            this.inputEnd = inputEnd;
         }
 
         private static String stripOuterPunct(String s) {
@@ -4212,21 +4276,22 @@ public final class MidiFixer {
         if (lyricsText == null || lyricsText.isEmpty()) {
             return words;
         }
-        String normalized = lyricsText.replace("\r\n", "\n").replace('\r', '\n');
-        String[] lines = normalized.split("\n", -1);
-        for (int li = 0; li < lines.length; li++) {
-            String line = lines[li].trim();
-            if (line.isEmpty()) {
-                continue;
-            }
-            String[] toks = line.split("\\s+");
-            boolean firstInLine = true;
-            for (int ti = 0; ti < toks.length; ti++) {
-                String tok = toks[ti].trim();
-                if (tok.isEmpty()) {
-                    continue;
+        int n = lyricsText.length();
+        int i = 0;
+        boolean firstInLine = true;
+        while (i < n) {
+            char c = lyricsText.charAt(i);
+            if (c == '\r' || c == '\n') {
+                firstInLine = true;
+                i++;
+            } else if (Character.isWhitespace(c)) {
+                i++;
+            } else {
+                int start = i;
+                while (i < n && !Character.isWhitespace(lyricsText.charAt(i))) {
+                    i++;
                 }
-                words.add(new WbTextWord(tok, firstInLine));
+                words.add(new WbTextWord(lyricsText.substring(start, i), firstInLine, start, i));
                 firstInLine = false;
             }
         }
@@ -4254,7 +4319,8 @@ public final class MidiFixer {
                 return new WordBoxFitResult(false, "Errore ricostruzione file RIFF-MIDI", null, 0, 0, 0, 0, 0, "");
             }
             return new WordBoxFitResult(true, null, rewrapped, inner.totalSlots, inner.matchedSlots,
-                    inner.exactMatches, inner.nearMatches, inner.unmatchedSlots, inner.previewText);
+                    inner.exactMatches, inner.nearMatches, inner.unmatchedSlots, inner.previewText,
+                    inner.wordInputStarts, inner.wordInputEnds, inner.wordPreviewOffsets);
         }
 
         if (!matchesAscii(data, 0, "MThd")) {
@@ -4409,6 +4475,8 @@ public final class MidiFixer {
                 if (diff == 0 || eff.allowNearLength) {
                     sl.replacement = wd.text;
                     sl.exactMatch = (diff == 0);
+                    sl.firstWordIndex = bj - 1;
+                    sl.lastWordIndex = bj - 1;
                 }
                 bi--;
                 bj--;
@@ -4420,6 +4488,8 @@ public final class MidiFixer {
                         ? (w1.text + w2.text) : (w1.text + " " + w2.text);
                 sl.replacement = combined;
                 sl.exactMatch = (combined.length() == sl.qLen);
+                sl.firstWordIndex = bj - 2;
+                sl.lastWordIndex = bj - 1;
                 bi--;
                 bj -= 2;
             } else if (action == 5) {
@@ -4433,8 +4503,12 @@ public final class MidiFixer {
                 String p2 = p2Start <= wd.text.length() ? wd.text.substring(p2Start) : "";
                 s1.replacement = p1;
                 s1.exactMatch = (p1.length() == s1.qLen);
+                s1.firstWordIndex = bj - 1;
+                s1.lastWordIndex = bj - 1;
                 s2.replacement = p2;
                 s2.exactMatch = (p2.length() == s2.qLen);
+                s2.firstWordIndex = bj - 1;
+                s2.lastWordIndex = bj - 1;
                 bi -= 2;
                 bj--;
             } else if (action == 2) {
@@ -4501,8 +4575,28 @@ public final class MidiFixer {
             pos += 8 + chunkLen;
         }
 
+        int[] wordInputStarts = new int[W];
+        int[] wordInputEnds = new int[W];
+        int[] wordPreviewOffsets = new int[W];
+        for (int w = 0; w < W; w++) {
+            WbTextWord wd = words.get(w);
+            wordInputStarts[w] = wd.inputStart;
+            wordInputEnds[w] = wd.inputEnd;
+            wordPreviewOffsets[w] = -1;
+        }
+        for (int i = 0; i < slots.size(); i++) {
+            WbSlot sl = slots.get(i);
+            if (sl.previewOffset >= 0 && sl.firstWordIndex >= 0 && sl.lastWordIndex >= sl.firstWordIndex) {
+                for (int w = sl.firstWordIndex; w <= sl.lastWordIndex && w < W; w++) {
+                    if (wordPreviewOffsets[w] < 0) {
+                        wordPreviewOffsets[w] = sl.previewOffset;
+                    }
+                }
+            }
+        }
+
         return new WordBoxFitResult(true, null, out.toByteArray(), S, matched, exact, near,
-                S - matched, preview.toString());
+                S - matched, preview.toString(), wordInputStarts, wordInputEnds, wordPreviewOffsets);
     }
 
     private static byte[] applyWordBoxSlotsToTrack(byte[] data, int start, int end, int trackIndex,
@@ -4551,7 +4645,9 @@ public final class MidiFixer {
                     byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
                     List<WbSlot> evSlots = byEvent.get(trackIndex + ":" + eventIndex);
                     byte[] finalText = wbText;
+                    int[] slotOffsetsInLine = null;
                     if (evSlots != null && !evSlots.isEmpty()) {
+                        slotOffsetsInLine = new int[evSlots.size()];
                         ByteArrayOutputStream tb = new ByteArrayOutputStream(wbText.length + 16);
                         int cursor = 0;
                         for (int si = 0; si < evSlots.size(); si++) {
@@ -4559,6 +4655,8 @@ public final class MidiFixer {
                             if (sl.startInText > cursor) {
                                 tb.write(wbText, cursor, sl.startInText - cursor);
                             }
+                            slotOffsetsInLine[si] = new String(tb.toByteArray(), MIDI_TEXT_CHARSET)
+                                    .replace("\r\n", "\n").replace('\r', '\n').length();
                             byte[] repBytes = sl.replacement.getBytes(MIDI_TEXT_CHARSET);
                             tb.write(repBytes, 0, repBytes.length);
                             cursor = sl.startInText + sl.qLen;
@@ -4571,6 +4669,12 @@ public final class MidiFixer {
                     String lineStr = new String(finalText, MIDI_TEXT_CHARSET)
                             .replace("\r\n", "\n").replace('\r', '\n');
                     if (!lineStr.trim().isEmpty()) {
+                        int linePreviewStart = preview.length();
+                        if (evSlots != null && slotOffsetsInLine != null) {
+                            for (int si = 0; si < evSlots.size(); si++) {
+                                evSlots.get(si).previewOffset = linePreviewStart + slotOffsetsInLine[si];
+                            }
+                        }
                         preview.append(lineStr);
                         if (!lineStr.endsWith("\n")) {
                             preview.append('\n');
