@@ -6,6 +6,8 @@ import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,6 +57,7 @@ public class TextPreviewPanel extends JPanel {
     private final JCheckBox chkShowChords = new JCheckBox("Mostra accordi", false);
     private final JCheckBox chkMarkers = new JCheckBox("Mostra [0D]/[0A]", false);
     private final JCheckBox chkWrap = new JCheckBox("A capo automatico", false);
+    private final JButton btnWordBoxFit = new JButton("Incastra testo WORDBOX...");
     private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
     private final JButton btnSaveEdits = new JButton("Salva modifiche");
 
@@ -236,6 +239,8 @@ public class TextPreviewPanel extends JPanel {
         chkShowChords.setToolTipText("Mostra o nasconde gli eventi accordi (nascosti di default)");
         chkMarkers.setToolTipText("Mostra [0D] e [0A] prima di ogni ritorno a capo (sola lettura)");
         chkWrap.setToolTipText("Attiva o disattiva l'andata a capo automatica per le righe lunghe");
+        btnWordBoxFit.setToolTipText("Carica un testo .txt e incastralo nelle parole '?' del formato WORDBOX in base alla lunghezza");
+        btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
         btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
@@ -250,12 +255,14 @@ public class TextPreviewPanel extends JPanel {
             afterPane.revalidate();
             rightScroll.revalidate();
         });
+        btnWordBoxFit.addActionListener(e -> openWordBoxFitDialog());
         btnNoteEditor.addActionListener(e -> openNoteEditor());
         btnSaveEdits.addActionListener(e -> triggerSave());
 
         controls.add(chkShowChords);
         controls.add(chkMarkers);
         controls.add(chkWrap);
+        controls.add(btnWordBoxFit);
         controls.add(btnNoteEditor);
         controls.add(btnSaveEdits);
         topBar.add(controls, BorderLayout.EAST);
@@ -313,6 +320,7 @@ public class TextPreviewPanel extends JPanel {
         eventSpans.clear();
         removedEventKeys.clear();
         dirty = false;
+        btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
@@ -340,6 +348,7 @@ public class TextPreviewPanel extends JPanel {
         eventSpans.clear();
         removedEventKeys.clear();
         dirty = false;
+        btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
@@ -366,11 +375,53 @@ public class TextPreviewPanel extends JPanel {
         this.currentFile = file;
         this.currentPreview = data;
         this.dirty = false;
+        boolean hasWbQ = false;
+        if (data != null && data.wordBoxOnlyQuestionMarks) {
+            hasWbQ = true;
+        } else if (file != null) {
+            try {
+                hasWbQ = MidiFixer.hasQuestionMarkWordBox(Files.readAllBytes(file));
+            } catch (IOException ignored) {
+                hasWbQ = false;
+            }
+        }
+        btnWordBoxFit.setEnabled(hasWbQ);
         btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
         refreshText();
+    }
+
+    private void openWordBoxFitDialog() {
+        if (currentFile == null) {
+            return;
+        }
+        byte[] rawBytes;
+        try {
+            rawBytes = Files.readAllBytes(currentFile);
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Errore lettura MIDI: " + ex.getMessage(),
+                    "Incastra testo WORDBOX", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        String name = (currentFile.getFileName() != null) ? currentFile.getFileName().toString() : "MIDI";
+        java.awt.Window owner = SwingUtilities.getWindowAncestor(this);
+        WordBoxFitDialog dlg = new WordBoxFitDialog(
+                owner,
+                name,
+                rawBytes,
+                new WordBoxFitDialog.SaveCallback() {
+                    @Override
+                    public boolean onSave(byte[] updatedMidiBytes) {
+                        if (saveHandler != null && currentFile != null) {
+                            return saveHandler.onSaveEditedMidi(currentFile, updatedMidiBytes);
+                        }
+                        return false;
+                    }
+                });
+        dlg.setVisible(true);
     }
 
     private void openNoteEditor() {

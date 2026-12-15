@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -3888,6 +3889,705 @@ public final class MidiFixer {
         }
         if (unparsedStart >= 0 && unparsedStart < end) {
             out.write(data, unparsedStart, end - unparsedStart);
+        }
+        return out.toByteArray();
+    }
+
+    // ==================== WORDBOX '?' Slot Text Fitting ====================
+
+    public static final class WordBoxFitOptions {
+        public boolean allowNearLength = true;
+    }
+
+    public static final class WordBoxFitResult {
+        public final boolean ok;
+        public final String error;
+        public final byte[] outputBytes;
+        public final int totalSlots;
+        public final int matchedSlots;
+        public final int exactMatches;
+        public final int nearMatches;
+        public final int unmatchedSlots;
+        public final String previewText;
+
+        WordBoxFitResult(boolean ok, String error, byte[] outputBytes, int totalSlots,
+                         int matchedSlots, int exactMatches, int nearMatches, int unmatchedSlots,
+                         String previewText) {
+            this.ok = ok;
+            this.error = error;
+            this.outputBytes = outputBytes;
+            this.totalSlots = totalSlots;
+            this.matchedSlots = matchedSlots;
+            this.exactMatches = exactMatches;
+            this.nearMatches = nearMatches;
+            this.unmatchedSlots = unmatchedSlots;
+            this.previewText = previewText;
+        }
+    }
+
+    private static final class WbSlot {
+        final int trackIndex;
+        final int eventIndex;
+        final int startInText;
+        final int qLen;
+        final boolean isLineStart;
+        String replacement;
+        boolean exactMatch;
+
+        WbSlot(int trackIndex, int eventIndex, int startInText, int qLen, boolean isLineStart) {
+            this.trackIndex = trackIndex;
+            this.eventIndex = eventIndex;
+            this.startInText = startInText;
+            this.qLen = qLen;
+            this.isLineStart = isLineStart;
+        }
+    }
+
+    private static final class WbTextWord {
+        final String text;
+        final int rawLen;
+        final int cleanLen;
+        final boolean isLineStart;
+
+        WbTextWord(String text, boolean isLineStart) {
+            this.text = text;
+            this.rawLen = text.length();
+            String stripped = stripOuterPunct(text);
+            this.cleanLen = stripped.length() > 0 ? stripped.length() : this.rawLen;
+            this.isLineStart = isLineStart;
+        }
+
+        private static String stripOuterPunct(String s) {
+            int a = 0;
+            int b = s.length();
+            while (a < b && isOuterPunct(s.charAt(a))) {
+                a++;
+            }
+            while (b > a && isOuterPunct(s.charAt(b - 1))) {
+                b--;
+            }
+            return s.substring(a, b);
+        }
+
+        private static boolean isOuterPunct(char c) {
+            return c == ',' || c == '.' || c == ';' || c == ':' || c == '!' || c == '?'
+                    || c == '"' || c == '(' || c == ')';
+        }
+
+        int bestLenDiff(int targetLen) {
+            int d1 = Math.abs(rawLen - targetLen);
+            int d2 = Math.abs(cleanLen - targetLen);
+            return Math.min(d1, d2);
+        }
+    }
+
+    public static boolean hasQuestionMarkWordBox(byte[] data) {
+        if (data == null || data.length < 14) {
+            return false;
+        }
+        byte[] smf = unwrapRiffSmf(data);
+        if (smf == null || smf.length < 14 || !matchesAscii(smf, 0, "MThd")) {
+            return false;
+        }
+        long hdrLen = readUInt32BE(smf, 4);
+        if (hdrLen < 6 || 8 + hdrLen > smf.length) {
+            return false;
+        }
+        int pos = (int) (8 + hdrLen);
+        while (pos + 8 <= smf.length) {
+            boolean isMTrk = matchesAscii(smf, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(smf, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > smf.length) {
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            if (isMTrk) {
+                List<WbSlot> slots = new ArrayList<WbSlot>();
+                collectWordBoxQuestionSlots(smf, pos + 8, pos + 8 + chunkLen, 0, slots);
+                if (!slots.isEmpty()) {
+                    return true;
+                }
+            }
+            pos += 8 + chunkLen;
+        }
+        return false;
+    }
+
+    private static byte[] unwrapRiffSmf(byte[] data) {
+        if (matchesAscii(data, 0, "MThd")) {
+            return data;
+        }
+        if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
+            int pos = 12;
+            while (pos + 8 <= data.length) {
+                long subLen = readUInt32LE(data, pos + 4);
+                if (subLen < 0 || pos + 8L + subLen > data.length) {
+                    break;
+                }
+                if (matchesAscii(data, pos, "data")) {
+                    return Arrays.copyOfRange(data, pos + 8, pos + 8 + (int) subLen);
+                }
+                pos += 8 + (int) subLen;
+                if ((subLen & 1L) != 0 && pos < data.length) {
+                    pos++;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] replaceRiffDataChunk(byte[] data, byte[] newSmf) {
+        if (data == null || newSmf == null || data.length < 20
+                || !matchesAscii(data, 0, "RIFF") || !matchesAscii(data, 8, "RMID")) {
+            return null;
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream(data.length + newSmf.length);
+        body.write('R');
+        body.write('M');
+        body.write('I');
+        body.write('D');
+        int pos = 12;
+        boolean replaced = false;
+        while (pos + 8 <= data.length) {
+            long subLen = readUInt32LE(data, pos + 4);
+            if (subLen < 0 || pos + 8L + subLen > data.length) {
+                body.write(data, pos, data.length - pos);
+                break;
+            }
+            int subLenInt = (int) subLen;
+            int padded = (subLenInt & 1) != 0 ? subLenInt + 1 : subLenInt;
+            if (!replaced && matchesAscii(data, pos, "data")) {
+                body.write('d');
+                body.write('a');
+                body.write('t');
+                body.write('a');
+                writeUInt32LE(body, newSmf.length);
+                body.write(newSmf, 0, newSmf.length);
+                if ((newSmf.length & 1) != 0) {
+                    body.write(0);
+                }
+                replaced = true;
+            } else {
+                int copyLen = Math.min(8 + padded, data.length - pos);
+                body.write(data, pos, copyLen);
+            }
+            pos += 8 + padded;
+        }
+        if (!replaced) {
+            return null;
+        }
+        byte[] bodyBytes = body.toByteArray();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(8 + bodyBytes.length);
+        out.write('R');
+        out.write('I');
+        out.write('F');
+        out.write('F');
+        writeUInt32LE(out, bodyBytes.length);
+        out.write(bodyBytes, 0, bodyBytes.length);
+        return out.toByteArray();
+    }
+
+    private static void collectWordBoxQuestionSlots(byte[] data, int start, int end, int trackIndex,
+                                                    List<WbSlot> outSlots) {
+        int pos = start;
+        int runningStatus = 0;
+        int eventIndex = 0;
+        while (pos < end) {
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                break;
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                break;
+            }
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    break;
+                }
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                pos = lenRes.nextPos + (int) lenRes.value;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    break;
+                }
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
+                    byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    int i = 0;
+                    boolean firstInEvent = true;
+                    while (i < wbText.length) {
+                        if ((wbText[i] & 0xFF) == '?') {
+                            int qStart = i;
+                            while (i < wbText.length && (wbText[i] & 0xFF) == '?') {
+                                i++;
+                            }
+                            outSlots.add(new WbSlot(trackIndex, eventIndex, qStart, i - qStart, firstInEvent));
+                            firstInEvent = false;
+                        } else {
+                            i++;
+                        }
+                    }
+                }
+                pos = payloadStart + payloadLen;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    break;
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                if (pos + dataBytes > end) {
+                    break;
+                }
+                pos += dataBytes;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                if (pos + 1 + dataBytes > end) {
+                    break;
+                }
+                pos += 1 + dataBytes;
+            }
+            eventIndex++;
+        }
+    }
+
+    private static List<WbTextWord> tokenizeLyricsForWordBoxFit(String lyricsText) {
+        List<WbTextWord> words = new ArrayList<WbTextWord>();
+        if (lyricsText == null || lyricsText.isEmpty()) {
+            return words;
+        }
+        String normalized = lyricsText.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+        for (int li = 0; li < lines.length; li++) {
+            String line = lines[li].trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            String[] toks = line.split("\\s+");
+            boolean firstInLine = true;
+            for (int ti = 0; ti < toks.length; ti++) {
+                String tok = toks[ti].trim();
+                if (tok.isEmpty()) {
+                    continue;
+                }
+                words.add(new WbTextWord(tok, firstInLine));
+                firstInLine = false;
+            }
+        }
+        return words;
+    }
+
+    public static WordBoxFitResult fitTextIntoWordBox(byte[] data, String lyricsText, WordBoxFitOptions opts) {
+        if (data == null || data.length < 14) {
+            return new WordBoxFitResult(false, "File non valido o non MIDI", null, 0, 0, 0, 0, 0, "");
+        }
+        WordBoxFitOptions eff = (opts != null) ? opts : new WordBoxFitOptions();
+
+        // Handle RIFF-MIDI wrapper transparently
+        if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
+            byte[] smf = unwrapRiffSmf(data);
+            if (smf == null) {
+                return new WordBoxFitResult(false, "Chunk data SMF mancante nel file RIFF-MIDI", null, 0, 0, 0, 0, 0, "");
+            }
+            WordBoxFitResult inner = fitTextIntoWordBox(smf, lyricsText, eff);
+            if (!inner.ok || inner.outputBytes == null) {
+                return inner;
+            }
+            byte[] rewrapped = replaceRiffDataChunk(data, inner.outputBytes);
+            if (rewrapped == null) {
+                return new WordBoxFitResult(false, "Errore ricostruzione file RIFF-MIDI", null, 0, 0, 0, 0, 0, "");
+            }
+            return new WordBoxFitResult(true, null, rewrapped, inner.totalSlots, inner.matchedSlots,
+                    inner.exactMatches, inner.nearMatches, inner.unmatchedSlots, inner.previewText);
+        }
+
+        if (!matchesAscii(data, 0, "MThd")) {
+            return new WordBoxFitResult(false, "Intestazione non MIDI", null, 0, 0, 0, 0, 0, "");
+        }
+        long hdrLen = readUInt32BE(data, 4);
+        if (hdrLen < 6 || 8 + hdrLen > data.length) {
+            return new WordBoxFitResult(false, "Header MThd non valido", null, 0, 0, 0, 0, 0, "");
+        }
+
+        // 1. Collect all '?' slots across all MTrk chunks
+        List<WbSlot> slots = new ArrayList<WbSlot>();
+        int pos = (int) (8 + hdrLen);
+        int trackIdx = 0;
+        while (pos + 8 <= data.length) {
+            boolean isMTrk = matchesAscii(data, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > data.length) {
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            if (isMTrk) {
+                collectWordBoxQuestionSlots(data, pos + 8, pos + 8 + chunkLen, trackIdx, slots);
+                trackIdx++;
+            }
+            pos += 8 + chunkLen;
+        }
+
+        if (slots.isEmpty()) {
+            return new WordBoxFitResult(false, "Nessuna parola '?' WORDBOX trovata in questo MIDI",
+                    null, 0, 0, 0, 0, 0, "");
+        }
+
+        List<WbTextWord> words = tokenizeLyricsForWordBoxFit(lyricsText);
+        if (words.isEmpty()) {
+            return new WordBoxFitResult(false, "Inserisci o carica un testo da incastrare",
+                    null, slots.size(), 0, 0, 0, slots.size(), "");
+        }
+
+        // 2. DP alignment (Needleman-Wunsch with 2:1 merge and 1:2 split support)
+        int S = slots.size();
+        int W = words.size();
+        if ((long) (S + 1) * (long) (W + 1) > 4_000_000L) {
+            return new WordBoxFitResult(false, "Testo troppo lungo per l'allineamento automatico",
+                    null, S, 0, 0, 0, S, "");
+        }
+
+        int[][] dp = new int[S + 1][W + 1];
+        byte[][] op = new byte[S + 1][W + 1];
+        // op: 1 = match(1:1), 2 = skip slot, 3 = skip word, 4 = 2 words -> 1 slot, 5 = 1 word -> 2 slots
+        final int NEG_INF = -1_000_000_000;
+        for (int i = 0; i <= S; i++) {
+            Arrays.fill(dp[i], NEG_INF);
+        }
+        dp[0][0] = 0;
+        for (int i = 1; i <= S; i++) {
+            dp[i][0] = -i; // light penalty for skipping leading header slots
+            op[i][0] = 2;
+        }
+        for (int j = 1; j <= W; j++) {
+            dp[0][j] = -j; // light penalty for skipping leading title words
+            op[0][j] = 3;
+        }
+
+        for (int i = 0; i <= S; i++) {
+            for (int j = 0; j <= W; j++) {
+                int cur = dp[i][j];
+                if (cur <= NEG_INF / 2) {
+                    continue;
+                }
+                // Skip slot
+                if (i < S) {
+                    int pen = (j == 0 || j == W) ? -1 : -3;
+                    if (cur + pen > dp[i + 1][j]) {
+                        dp[i + 1][j] = cur + pen;
+                        op[i + 1][j] = 2;
+                    }
+                }
+                // Skip word
+                if (j < W) {
+                    int pen = (i == 0 || i == S) ? -1 : -3;
+                    if (cur + pen > dp[i][j + 1]) {
+                        dp[i][j + 1] = cur + pen;
+                        op[i][j + 1] = 3;
+                    }
+                }
+                // 1:1 match
+                if (i < S && j < W) {
+                    WbSlot sl = slots.get(i);
+                    WbTextWord wd = words.get(j);
+                    int diff = wd.bestLenDiff(sl.qLen);
+                    int score = NEG_INF;
+                    if (diff == 0) {
+                        score = 12 + ((sl.isLineStart && wd.isLineStart) ? 2 : 0);
+                    } else if (eff.allowNearLength) {
+                        if (diff == 1) {
+                            score = 5 + ((sl.isLineStart && wd.isLineStart) ? 1 : 0);
+                        } else if (diff == 2) {
+                            score = 1;
+                        } else {
+                            score = -3 - Math.min(diff, 6);
+                        }
+                    }
+                    if (score > NEG_INF / 2 && cur + score > dp[i + 1][j + 1]) {
+                        dp[i + 1][j + 1] = cur + score;
+                        op[i + 1][j + 1] = 1;
+                    }
+                }
+                // 2 words -> 1 slot (e.g. "l'" + "amore" -> "l'amore")
+                if (i < S && j + 1 < W) {
+                    WbSlot sl = slots.get(i);
+                    WbTextWord w1 = words.get(j);
+                    WbTextWord w2 = words.get(j + 1);
+                    int joinedNoSpace = w1.rawLen + w2.rawLen;
+                    int joinedSpace = w1.rawLen + 1 + w2.rawLen;
+                    if (joinedNoSpace == sl.qLen || joinedSpace == sl.qLen) {
+                        int score = 10;
+                        if (cur + score > dp[i + 1][j + 2]) {
+                            dp[i + 1][j + 2] = cur + score;
+                            op[i + 1][j + 2] = 4;
+                        }
+                    }
+                }
+                // 1 word -> 2 slots (e.g. "tutt'a" -> "????" + "?")
+                if (i + 1 < S && j < W) {
+                    WbSlot s1 = slots.get(i);
+                    WbSlot s2 = slots.get(i + 1);
+                    if (s1.trackIndex == s2.trackIndex && s1.eventIndex == s2.eventIndex) {
+                        WbTextWord wd = words.get(j);
+                        int sum = s1.qLen + s2.qLen;
+                        if (wd.rawLen == sum || wd.rawLen == sum + 1) {
+                            int score = 9;
+                            if (cur + score > dp[i + 2][j + 1]) {
+                                dp[i + 2][j + 1] = cur + score;
+                                op[i + 2][j + 1] = 5;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Backtrack
+        int bi = S;
+        int bj = W;
+        while (bi > 0 || bj > 0) {
+            byte action = op[bi][bj];
+            if (action == 1) {
+                WbSlot sl = slots.get(bi - 1);
+                WbTextWord wd = words.get(bj - 1);
+                int diff = wd.bestLenDiff(sl.qLen);
+                if (diff == 0 || eff.allowNearLength) {
+                    sl.replacement = wd.text;
+                    sl.exactMatch = (diff == 0);
+                }
+                bi--;
+                bj--;
+            } else if (action == 4) {
+                WbSlot sl = slots.get(bi - 1);
+                WbTextWord w1 = words.get(bj - 2);
+                WbTextWord w2 = words.get(bj - 1);
+                String combined = (w1.rawLen + w2.rawLen == sl.qLen)
+                        ? (w1.text + w2.text) : (w1.text + " " + w2.text);
+                sl.replacement = combined;
+                sl.exactMatch = (combined.length() == sl.qLen);
+                bi--;
+                bj -= 2;
+            } else if (action == 5) {
+                WbSlot s1 = slots.get(bi - 2);
+                WbSlot s2 = slots.get(bi - 1);
+                WbTextWord wd = words.get(bj - 1);
+                int cut = Math.min(s1.qLen, wd.text.length());
+                String p1 = wd.text.substring(0, cut);
+                int p2Start = (wd.text.length() == s1.qLen + s2.qLen + 1 && cut < wd.text.length())
+                        ? cut + 1 : cut;
+                String p2 = p2Start <= wd.text.length() ? wd.text.substring(p2Start) : "";
+                s1.replacement = p1;
+                s1.exactMatch = (p1.length() == s1.qLen);
+                s2.replacement = p2;
+                s2.exactMatch = (p2.length() == s2.qLen);
+                bi -= 2;
+                bj--;
+            } else if (action == 2) {
+                bi--;
+            } else if (action == 3) {
+                bj--;
+            } else {
+                break;
+            }
+        }
+
+        // Group slots by (trackIndex, eventIndex)
+        Map<String, List<WbSlot>> byEvent = new HashMap<String, List<WbSlot>>();
+        int matched = 0;
+        int exact = 0;
+        int near = 0;
+        for (int i = 0; i < slots.size(); i++) {
+            WbSlot sl = slots.get(i);
+            if (sl.replacement != null) {
+                matched++;
+                if (sl.exactMatch) {
+                    exact++;
+                } else {
+                    near++;
+                }
+                String key = sl.trackIndex + ":" + sl.eventIndex;
+                List<WbSlot> list = byEvent.get(key);
+                if (list == null) {
+                    list = new ArrayList<WbSlot>();
+                    byEvent.put(key, list);
+                }
+                list.add(sl);
+            }
+        }
+
+        // 3. Rewrite SMF tracks replacing matched '?' slots inside WORDBOX 04..07 SysEx
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + 256);
+        int headerEnd = (int) (8 + hdrLen);
+        out.write(data, 0, headerEnd);
+        StringBuilder preview = new StringBuilder();
+        pos = headerEnd;
+        trackIdx = 0;
+        while (pos + 8 <= data.length) {
+            boolean isMTrk = matchesAscii(data, pos, "MTrk");
+            long chunkLenLong = readUInt32BE(data, pos + 4);
+            if (chunkLenLong < 0 || pos + 8L + chunkLenLong > data.length) {
+                out.write(data, pos, data.length - pos);
+                break;
+            }
+            int chunkLen = (int) chunkLenLong;
+            if (isMTrk) {
+                byte[] patched = applyWordBoxSlotsToTrack(data, pos + 8, pos + 8 + chunkLen,
+                        trackIdx, byEvent, preview);
+                out.write('M');
+                out.write('T');
+                out.write('r');
+                out.write('k');
+                writeUInt32BE(out, patched.length);
+                out.write(patched, 0, patched.length);
+                trackIdx++;
+            } else {
+                out.write(data, pos, 8 + chunkLen);
+            }
+            pos += 8 + chunkLen;
+        }
+
+        return new WordBoxFitResult(true, null, out.toByteArray(), S, matched, exact, near,
+                S - matched, preview.toString());
+    }
+
+    private static byte[] applyWordBoxSlotsToTrack(byte[] data, int start, int end, int trackIndex,
+                                                   Map<String, List<WbSlot>> byEvent, StringBuilder preview) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start + 128);
+        int pos = start;
+        int runningStatus = 0;
+        int eventIndex = 0;
+        while (pos < end) {
+            int eventStart = pos;
+            VlqResult delta = readVlq(data, pos, end);
+            if (!delta.ok) {
+                out.write(data, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            pos = delta.nextPos;
+            if (pos >= end) {
+                out.write(data, eventStart, end - eventStart);
+                return out.toByteArray();
+            }
+            int b = data[pos] & 0xFF;
+            if (b == 0xFF) {
+                if (pos + 2 >= end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                VlqResult lenRes = readVlq(data, pos + 2, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int nextPos = lenRes.nextPos + (int) lenRes.value;
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+            } else if (b == 0xF0 || b == 0xF7) {
+                runningStatus = 0;
+                VlqResult lenRes = readVlq(data, pos + 1, end);
+                if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int payloadStart = lenRes.nextPos;
+                int payloadLen = (int) lenRes.value;
+                int nextPos = payloadStart + payloadLen;
+                if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
+                    byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    List<WbSlot> evSlots = byEvent.get(trackIndex + ":" + eventIndex);
+                    byte[] finalText = wbText;
+                    if (evSlots != null && !evSlots.isEmpty()) {
+                        ByteArrayOutputStream tb = new ByteArrayOutputStream(wbText.length + 16);
+                        int cursor = 0;
+                        for (int si = 0; si < evSlots.size(); si++) {
+                            WbSlot sl = evSlots.get(si);
+                            if (sl.startInText > cursor) {
+                                tb.write(wbText, cursor, sl.startInText - cursor);
+                            }
+                            byte[] repBytes = sl.replacement.getBytes(MIDI_TEXT_CHARSET);
+                            tb.write(repBytes, 0, repBytes.length);
+                            cursor = sl.startInText + sl.qLen;
+                        }
+                        if (cursor < wbText.length) {
+                            tb.write(wbText, cursor, wbText.length - cursor);
+                        }
+                        finalText = tb.toByteArray();
+                    }
+                    String lineStr = new String(finalText, MIDI_TEXT_CHARSET)
+                            .replace("\r\n", "\n").replace('\r', '\n');
+                    if (!lineStr.trim().isEmpty()) {
+                        preview.append(lineStr);
+                        if (!lineStr.endsWith("\n")) {
+                            preview.append('\n');
+                        }
+                    }
+                    boolean hasF7 = payloadLen > 5 && (data[payloadStart + payloadLen - 1] & 0xFF) == 0xF7;
+                    writeVlq(out, delta.value);
+                    out.write(0xF0);
+                    writeVlq(out, 5 + finalText.length + (hasF7 ? 1 : 0));
+                    out.write(data, payloadStart, 5);
+                    out.write(finalText, 0, finalText.length);
+                    if (hasF7) {
+                        out.write(0xF7);
+                    }
+                    pos = nextPos;
+                    eventIndex++;
+                    continue;
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+            } else if (b >= 0x80 && b <= 0xEF) {
+                runningStatus = b;
+                int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+            } else if (b < 0x80) {
+                if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                int nextPos = pos + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+            } else {
+                if (b < 0xF8) {
+                    runningStatus = 0;
+                }
+                int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
+                int nextPos = pos + 1 + dataBytes;
+                if (nextPos > end) {
+                    out.write(data, eventStart, end - eventStart);
+                    return out.toByteArray();
+                }
+                out.write(data, eventStart, nextPos - eventStart);
+                pos = nextPos;
+            }
+            eventIndex++;
         }
         return out.toByteArray();
     }
