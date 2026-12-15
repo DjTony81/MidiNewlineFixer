@@ -52,6 +52,7 @@ public class MidiFixerTest {
         testKaraokeSlashAndBackslashNewlines();
         testWordBoxExportEditingRetimingAndSyncChords();
         testMixageKaraokeFormatsInputAndOutput();
+        testReviewFixesAndGeneralmusicWxUnderscore();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1628,6 +1629,109 @@ public class MidiFixerTest {
                 "Solton output should emit CC 31 highlight events");
         assertTrue(containsByteSequence(solOut.outputBytes, "%D#/F".getBytes(StandardCharsets.ISO_8859_1)),
                 "Solton output should emit % prefixed chord lyric events");
+        passed++;
+    }
+
+    private static void testReviewFixesAndGeneralmusicWxUnderscore() throws Exception {
+        // 1. Solton CC31 highlight timing preserved when converting to Tune1000
+        byte[] soltonWithCc31 = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "<THIS IS".getBytes(StandardCharsets.ISO_8859_1)),
+                new byte[]{100, (byte) 0xB0, 0x1F, 4},
+                new byte[]{50, (byte) 0xB0, 0x1F, 7},
+                endOfTrack(10)
+        ));
+        MidiFixer.Options solToTune = new MidiFixer.Options();
+        solToTune.inputSource = MidiFixer.InputLyricSource.SOLTON;
+        solToTune.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData solExp = MidiFixer.buildPreview(soltonWithCc31, solToTune);
+        assertEquals("THIS IS", solExp.afterText, "Solton CC31 expanded text");
+        assertEquals(2, solExp.afterEvents.size(), "Solton CC31 should split into 2 timed syllables");
+        assertEquals(100L, solExp.afterEvents.get(0).tick, "First syllable at CC31 tick 100");
+        assertEquals(150L, solExp.afterEvents.get(1).tick, "Second syllable at CC31 tick 150");
+        assertTrue(!containsByteSequence(solExp.baseAfterBytes, new byte[]{(byte) 0xB0, 0x1F}),
+                "Old CC31 events must be removed when converting out of Solton");
+
+        // 2. Soft Karaoke: multi-line event split, space-only event preserved, sung "Am" not hidden as chord
+        byte[] skEdge = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Riga1\rRiga2".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, " ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "Am".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toSk = new MidiFixer.Options();
+        toSk.outputFormat = MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+        MidiFixer.Result skRes = MidiFixer.fixBytes(skEdge, toSk);
+        MidiFixer.Options skBack = new MidiFixer.Options();
+        skBack.inputSource = MidiFixer.InputLyricSource.SOFT_KARAOKE;
+        skBack.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData skBackPrev = MidiFixer.buildPreview(skRes.outputBytes, skBack);
+        assertEquals("Riga1\nRiga2 Am", skBackPrev.afterText,
+                "Soft Karaoke round-trip must preserve multi-line split, space-only event, and sung 'Am'");
+
+        // 3. Literal '<3' and '<verse>' must NOT lose their leading '<'
+        byte[] literalAngle = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "<3 ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "<verse>".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData anglePrev = MidiFixer.buildPreview(literalAngle, new MidiFixer.Options());
+        assertEquals("<3 <verse>", anglePrev.afterText, "Literal '<3' and '<verse>' preserved");
+
+        // 4. WORDBOX 00 08 sync moves together with retimed syllable
+        byte[] wbSyncSmf = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Ciao"),
+                wordBoxSysEx(0, 0x08, ""),
+                wordBoxSysEx(100, 0x05, " mondo"),
+                wordBoxSysEx(0, 0x08, ""),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData wbSyncPrev = MidiFixer.buildPreview(wbSyncSmf, new MidiFixer.Options());
+        MidiFixer.PreviewEvent ev0 = wbSyncPrev.beforeEvents.get(0);
+        List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
+        moves.add(new MidiFixer.SyllableMove(ev0.trackIndex, ev0.eventIndex, 40L, null));
+        byte[] retimedWb = MidiFixer.applySyllableRetiming(wbSyncSmf, moves);
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(retimedWb));
+        Track tr = seq.getTracks()[0];
+        boolean foundSyncAt40 = false;
+        boolean foundSyncAt0 = false;
+        for (int i = 0; i < tr.size(); i++) {
+            MidiEvent me = tr.get(i);
+            byte[] mb = me.getMessage().getMessage();
+            if (mb.length >= 6 && (mb[0] & 0xFF) == 0xF0 && (mb[5] & 0xFF) == 0x08) {
+                if (me.getTick() == 40L) foundSyncAt40 = true;
+                if (me.getTick() == 0L) foundSyncAt0 = true;
+            }
+        }
+        assertTrue(foundSyncAt40 && !foundSyncAt0, "WORDBOX 00 08 sync must move with its syllable to tick 40");
+
+        // 5. Generalmusic WX '_' syllable separator, ASCII apostrophe accents, and spaced chords
+        byte[] wxSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "%Cm7".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "stru".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "men".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "to ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "perch\u00e8".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toWx = new MidiFixer.Options();
+        toWx.outputFormat = MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+        MidiFixer.Result wxOut = MidiFixer.fixBytes(wxSrc, toWx);
+        assertTrue(containsByteSequence(wxOut.outputBytes, "stru_".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should append '_' between syllables of same word (stru_)");
+        assertTrue(containsByteSequence(wxOut.outputBytes, "men_".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should append '_' between syllables of same word (men_)");
+        assertTrue(containsByteSequence(wxOut.outputBytes, "perche'".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should convert accented vowels to ASCII + apostrophe");
+        assertTrue(containsByteSequence(wxOut.outputBytes, "C m7".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should format chords with space between root and quality (C m7)");
+
+        // WX input -> Tune1000 strips '_' and converts '¶' (0xB6) to newline
+        MidiFixer.Options fromWx = new MidiFixer.Options();
+        fromWx.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;
+        fromWx.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.PreviewData wxBack = MidiFixer.buildPreview(wxOut.outputBytes, fromWx);
+        assertEquals("strumento perche'", wxBack.afterText,
+                "WX input should strip syllable '_' markers cleanly");
         passed++;
     }
 
