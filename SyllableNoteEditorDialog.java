@@ -175,7 +175,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         MidiFixer.PreviewData preview = MidiFixer.buildPreview(midiBytes, options);
         for (int i = 0; i < preview.beforeEvents.size(); i++) {
             MidiFixer.PreviewEvent ev = preview.beforeEvents.get(i);
-            if (!ev.chord) {
+            if (!ev.chord && !isKaraokeMetadata(ev)) {
                 if (originalPreviewEvents.isEmpty()) {
                     defaultLyricTrackIndex = ev.trackIndex;
                 }
@@ -869,6 +869,14 @@ public class SyllableNoteEditorDialog extends JDialog {
                     ? Charset.forName("windows-1252") : StandardCharsets.ISO_8859_1;
             return new String(raw, cp1252);
         }
+    }
+
+    public static boolean isKaraokeMetadata(MidiFixer.PreviewEvent ev) {
+        if (ev == null || ev.metaType != MidiFixer.META_TEXT || ev.payload == null || ev.payload.length < 2) {
+            return false;
+        }
+        String text = MidiFixer.renderEventPayload(ev.payload, false).trim();
+        return text.length() >= 2 && text.charAt(0) == '@' && Character.isLetter(text.charAt(1));
     }
 
     public static String formatLyricsForExport(List<String> syllableTexts, boolean withPipeSeparator) {
