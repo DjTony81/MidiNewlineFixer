@@ -2585,19 +2585,24 @@ public final class MidiFixer {
         return b == 0x20 || b == 0x09 || b == 0x00;
     }
 
-    private static boolean isWin1252AlphaNum(int b) {
-        return (b >= '0' && b <= '9')
-                || (b >= 'A' && b <= 'Z')
+    private static boolean isWin1252Letter(int b) {
+        return (b >= 'A' && b <= 'Z')
                 || (b >= 'a' && b <= 'z')
                 || (b >= 0xC0 && b <= 0xFF && b != 0xD7 && b != 0xF7)
                 || b == 0x8A || b == 0x8C || b == 0x8E
                 || b == 0x9A || b == 0x9C || b == 0x9E || b == 0x9F;
     }
 
+    private static boolean isWin1252AlphaNum(int b) {
+        return (b >= '0' && b <= '9') || isWin1252Letter(b);
+    }
+
     /**
      * Identifica i byte '/' (a capo) e '\' (fine paragrafo) usati come marcatori
      * di ritorno a capo nei formati karaoke (es. Soft Karaoke .kar), preservando
      * gli slash interni a parole/frazioni/percorsi (es. "1/2", "Text/Setup").
+     * Per Solton, '<' viene trattato come inizio riga solo se seguito da lettera
+     * senza '>' di chiusura (preservando emoticon/tag come "<3" o "<verse>").
      */
     private static boolean[] findKaraokeSlashNewlines(byte[] payload) {
         if (payload == null || payload.length == 0) {
@@ -2626,17 +2631,18 @@ public final class MidiFixer {
                 any = true;
                 i++;
             } else if (b == '<') {
-                boolean hasFollowingText = false;
-                if (i + 1 < n && payload[i + 1] != '=' && payload[i + 1] != '>') {
-                    for (int t = i + 1; t < n; t++) {
-                        int tb = payload[t] & 0xFF;
-                        if (isWin1252AlphaNum(tb)) {
-                            hasFollowingText = true;
+                boolean isSoltonTag = false;
+                if (i + 1 < n && isWin1252Letter(payload[i + 1] & 0xFF)) {
+                    boolean hasClosing = false;
+                    for (int t = i + 2; t < n; t++) {
+                        if (payload[t] == '>') {
+                            hasClosing = true;
                             break;
                         }
                     }
+                    isSoltonTag = !hasClosing;
                 }
-                if (hasFollowingText) {
+                if (isSoltonTag) {
                     marks[i] = true;
                     any = true;
                     i++;
