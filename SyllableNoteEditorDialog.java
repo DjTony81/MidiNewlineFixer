@@ -885,6 +885,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         StringBuilder sb = new StringBuilder();
         boolean atLineStart = true;
+        boolean emittedPipe = false;
         for (int i = 0; i < syllableTexts.size(); i++) {
             String t = syllableTexts.get(i);
             if (t == null || t.isEmpty()) {
@@ -895,18 +896,55 @@ public class SyllableNoteEditorDialog extends JDialog {
                 sb.append(norm);
                 continue;
             }
-            if (norm.startsWith("\n")) {
-                sb.append(norm);
-                atLineStart = norm.endsWith("\n");
+            String safe = norm.replace("|", "\\|");
+            if (safe.startsWith("\n")) {
+                sb.append(safe);
+                atLineStart = safe.endsWith("\n");
             } else {
                 if (!atLineStart) {
                     sb.append('|');
+                    emittedPipe = true;
                 }
-                sb.append(norm);
-                atLineStart = norm.endsWith("\n");
+                sb.append(safe);
+                atLineStart = safe.endsWith("\n");
             }
         }
+        if (withPipeSeparator && !emittedPipe && sb.length() > 0) {
+            sb.append('|');
+        }
         return sb.toString();
+    }
+
+    private static boolean hasUnescapedPipe(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == '|' && (i == 0 || s.charAt(i - 1) != '\\')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> splitUnescapedPipes(String line) {
+        List<String> parts = new ArrayList<String>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\' && i + 1 < line.length() && line.charAt(i + 1) == '|') {
+                cur.append('|');
+                i++;
+            } else if (c == '|') {
+                if (cur.length() > 0) {
+                    parts.add(cur.toString());
+                    cur.setLength(0);
+                }
+            } else {
+                cur.append(c);
+            }
+        }
+        if (cur.length() > 0) {
+            parts.add(cur.toString());
+        }
+        return parts;
     }
 
     public static List<String> parseImportedLyrics(String rawText) {
@@ -915,7 +953,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             return tokens;
         }
         String norm = rawText.replace("\r\n", "\n").replace('\r', '\n');
-        boolean usePipe = norm.indexOf('|') >= 0;
+        boolean usePipe = hasUnescapedPipe(norm);
         String[] lines = norm.split("\n", -1);
         boolean firstLine = true;
         for (int li = 0; li < lines.length; li++) {
@@ -925,12 +963,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             }
             List<String> lineTokens = new ArrayList<String>();
             if (usePipe) {
-                String[] parts = line.split("\\|", -1);
-                for (int pi = 0; pi < parts.length; pi++) {
-                    if (!parts[pi].isEmpty()) {
-                        lineTokens.add(parts[pi]);
-                    }
-                }
+                lineTokens.addAll(splitUnescapedPipes(line));
             } else {
                 int len = line.length();
                 int p = 0;
