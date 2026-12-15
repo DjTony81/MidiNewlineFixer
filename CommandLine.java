@@ -242,7 +242,7 @@ public final class CommandLine {
                 if (!res.validMidi) {
                     errors++;
                     System.err.println("[ERRORE] " + entry.inputFile + " -> " + res.error);
-                } else if (res.totalFixes() > 0) {
+                } else if (res.modified()) {
                     affected++;
                     totalFixes += res.totalFixes();
                     String tag = options.dryRun ? "[DA CORREGGERE]" : "[CORRETTO]";
@@ -275,6 +275,12 @@ public final class CommandLine {
         }
         if (res.crossEventFixes > 0) {
             sb.append(" (tra eventi: ").append(res.crossEventFixes).append(")");
+        }
+        if (res.convertedToFormat0) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append("Formato 0");
         }
         if (res.riffMidi) {
             sb.append(" [RIFF-MIDI]");

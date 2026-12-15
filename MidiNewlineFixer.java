@@ -491,7 +491,7 @@ public class MidiNewlineFixer extends JFrame {
                         if (!res.validMidi) {
                             errorFiles++;
                             publish(new RowResult(entry, displayPath, "Errore", 0, res.error));
-                        } else if (res.totalFixes() > 0) {
+                        } else if (res.modified()) {
                             affectedFiles++;
                             totalFixes += res.totalFixes();
                             String status = dryRun ? "Da correggere" : "Corretto";
