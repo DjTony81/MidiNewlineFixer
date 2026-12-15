@@ -895,7 +895,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             if (p.y < 0 || p.y >= LYRIC_LANE_HEIGHT) {
                 return -1;
             }
-            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.PLAIN, 11f));
+            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.PLAIN, 11.5f));
             // 1. Exact pill hit in reverse paint order (topmost pill wins, respecting row parity)
             for (int i = syllables.size() - 1; i >= 0; i--) {
                 SyllableRow r = syllables.get(i);
