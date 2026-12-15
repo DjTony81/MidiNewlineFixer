@@ -1288,7 +1288,7 @@ public final class MidiFixer {
             if (!ev.isTargetMeta) {
                 if (!started && (ev.metaType == META_LYRIC || ev.metaType == META_TEXT)
                         && ev.hasNonNewlineMetaPayload && ev.rawBody != null && ev.rawBody.length > 2) {
-                    Vlq len = readVlq(ev.rawBody, 2, ev.rawBody.length);
+                    VlqResult len = readVlq(ev.rawBody, 2, ev.rawBody.length);
                     if (len != null && len.nextPos + len.value <= ev.rawBody.length) {
                         byte[] nonTargetPayload = Arrays.copyOfRange(
                                 ev.rawBody, len.nextPos, len.nextPos + (int) len.value);

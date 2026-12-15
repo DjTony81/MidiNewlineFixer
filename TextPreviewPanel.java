@@ -46,7 +46,7 @@ import javax.swing.text.StyledDocument;
 public class TextPreviewPanel extends JPanel {
 
     public interface SaveHandler {
-        void onSaveEditedMidi(Path file, byte[] editedMidiBytes);
+        boolean onSaveEditedMidi(Path file, byte[] editedMidiBytes);
     }
 
     private static final String PLACEHOLDER = "Seleziona un file nella tabella dei risultati (o scegli un singolo file) per vedere l'anteprima del testo.";
@@ -381,10 +381,11 @@ public class TextPreviewPanel extends JPanel {
             int choice = JOptionPane.showConfirmDialog(
                     this,
                     "Ci sono modifiche di testo non salvate nel pannello Dopo.\n"
-                            + "Vuoi aprirlo comunque sull'ultima versione salvata?",
+                            + "Salvando dall'editor sillabe/note queste modifiche andranno perse.\n"
+                            + "Vuoi aprire comunque l'editor sull'ultima versione salvata?",
                     "Editor sillabe / note",
                     JOptionPane.YES_NO_OPTION,
-                    JOptionPane.QUESTION_MESSAGE);
+                    JOptionPane.WARNING_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) {
                 return;
             }
@@ -400,8 +401,7 @@ public class TextPreviewPanel extends JPanel {
                     @Override
                     public boolean onSave(byte[] updatedMidiBytes) {
                         if (saveHandler != null && currentFile != null) {
-                            saveHandler.onSaveEditedMidi(currentFile, updatedMidiBytes);
-                            return true;
+                            return saveHandler.onSaveEditedMidi(currentFile, updatedMidiBytes);
                         }
                         return false;
                     }

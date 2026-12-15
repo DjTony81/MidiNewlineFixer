@@ -572,9 +572,9 @@ public class MidiNewlineFixer extends JFrame {
         return options;
     }
 
-    private void saveEditedPreview(Path file, byte[] editedMidiBytes) {
+    private boolean saveEditedPreview(Path file, byte[] editedMidiBytes) {
         if (busy || file == null || editedMidiBytes == null) {
-            return;
+            return false;
         }
         String outText = outputDirField.getText().trim();
         Path outDir = outText.isEmpty() ? null : Paths.get(outText);
@@ -587,10 +587,12 @@ public class MidiNewlineFixer extends JFrame {
             Path savedTarget = (outPath != null) ? outPath : file;
             statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
             updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir), true);
+            return true;
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this,
                     "Errore durante il salvataggio: " + ex.getMessage(),
                     APP_TITLE, JOptionPane.ERROR_MESSAGE);
+            return false;
         }
     }
 
