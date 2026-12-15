@@ -1352,6 +1352,17 @@ public class MidiFixerTest {
         assertTrue(maskedRes.validMidi && maskedRes.wordBoxQuestionMarks, "Result flags wordBoxQuestionMarks");
         assertTrue(CommandLine.formatDetails(maskedRes).contains("WORDBOX (?)"), "formatDetails flags WORDBOX (?)");
 
+        // Normal WORDBOX lyrics with '?' punctuation must NOT be flagged as masked
+        byte[] punctSmf = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Dove sei?\n"),
+                wordBoxSysEx(20, 0x05, "Dove sei ?\n"),
+                wordBoxSysEx(40, 0x06, "Che??\n"),
+                endOfTrack(10)
+        ));
+        assertTrue(!MidiFixer.hasQuestionMarkWordBox(punctSmf), "punctuation '?' not flagged as masked WORDBOX");
+        MidiFixer.Result punctRes = MidiFixer.fixBytes(punctSmf, new MidiFixer.Options());
+        assertTrue(punctRes.validMidi && !punctRes.wordBoxQuestionMarks, "Result does not flag punctuation '?'");
+
         String userLyrics = "Tutta vita cu tte\nl' amore e' vero\n";
         MidiFixer.WordBoxFitResult fit = MidiFixer.fitTextIntoWordBox(
                 maskedSmf, userLyrics, new MidiFixer.WordBoxFitOptions());

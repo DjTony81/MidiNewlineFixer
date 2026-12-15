@@ -4140,6 +4140,13 @@ public final class MidiFixer {
                 int payloadLen = (int) lenRes.value;
                 if (b == 0xF0 && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
                     byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    boolean eventHasAlphaNum = false;
+                    for (int k = 0; k < wbText.length; k++) {
+                        if (isWordBoxAlphaNum(wbText[k] & 0xFF)) {
+                            eventHasAlphaNum = true;
+                            break;
+                        }
+                    }
                     int i = 0;
                     boolean firstInEvent = true;
                     while (i < wbText.length) {
@@ -4148,8 +4155,13 @@ public final class MidiFixer {
                             while (i < wbText.length && (wbText[i] & 0xFF) == '?') {
                                 i++;
                             }
-                            outSlots.add(new WbSlot(trackIndex, eventIndex, qStart, i - qStart, firstInEvent));
-                            firstInEvent = false;
+                            int qLen = i - qStart;
+                            boolean attachedLeft = qStart > 0 && isWordBoxAlphaNum(wbText[qStart - 1] & 0xFF);
+                            boolean attachedRight = i < wbText.length && isWordBoxAlphaNum(wbText[i] & 0xFF);
+                            if (!attachedLeft && !attachedRight && (!eventHasAlphaNum || qLen >= 2)) {
+                                outSlots.add(new WbSlot(trackIndex, eventIndex, qStart, qLen, firstInEvent));
+                                firstInEvent = false;
+                            }
                         } else {
                             i++;
                         }
@@ -4184,6 +4196,15 @@ public final class MidiFixer {
             }
             eventIndex++;
         }
+    }
+
+    private static boolean isWordBoxAlphaNum(int b) {
+        return (b >= '0' && b <= '9')
+                || (b >= 'A' && b <= 'Z')
+                || (b >= 'a' && b <= 'z')
+                || (b >= 0xC0 && b <= 0xFF && b != 0xD7 && b != 0xF7)
+                || b == 0x8A || b == 0x8C || b == 0x8E
+                || b == 0x9A || b == 0x9C || b == 0x9E || b == 0x9F;
     }
 
     private static List<WbTextWord> tokenizeLyricsForWordBoxFit(String lyricsText) {
