@@ -730,6 +730,17 @@ public final class MidiFixer {
         return (data[payloadStart + 4] & 0xFF) == 0x01;
     }
 
+    public static boolean isWordBoxSyncSysEx(byte[] data, int payloadStart, int payloadLen) {
+        if (data == null || payloadLen < 5 || payloadStart < 0 || payloadStart + payloadLen > data.length) {
+            return false;
+        }
+        return (data[payloadStart] & 0xFF) == 0x00
+                && (data[payloadStart + 1] & 0xFF) == 0x20
+                && (data[payloadStart + 2] & 0xFF) == 0x24
+                && (data[payloadStart + 3] & 0xFF) == 0x00
+                && (data[payloadStart + 4] & 0xFF) == 0x08;
+    }
+
     private static boolean isWordBoxControlSysEx(byte[] data, int payloadStart, int payloadLen) {
         if (data == null || payloadLen < 5 || payloadStart < 0 || payloadStart + payloadLen > data.length) {
             return false;
@@ -3935,6 +3946,7 @@ public final class MidiFixer {
         int origEventIndex = -1;
         int insertedAnchorIndex = -1;
         boolean removed;
+        boolean hasPairedWbSync;
     }
 
     private static byte[] applyEditedTrack(byte[] data, int start, int end,
@@ -3963,6 +3975,9 @@ public final class MidiFixer {
         long absTick = 0;
         boolean modified = false;
         int unparsedStart = -1;
+        boolean trackHasWbSync = false;
+        EditTrackEvent lastWbLyric = null;
+        long lastWbLyricTick = -1;
 
         while (pos < end) {
             int eventStart = pos;
@@ -4041,6 +4056,22 @@ public final class MidiFixer {
                         } else {
                             ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                         }
+                    }
+                    lastWbLyric = ev;
+                    lastWbLyricTick = absTick;
+                } else if (b == 0xF0 && isWordBoxSyncSysEx(data, payloadStart, payloadLen)) {
+                    trackHasWbSync = true;
+                    if (lastWbLyric != null && absTick == lastWbLyricTick) {
+                        if (lastWbLyric.removed) {
+                            ev.removed = true;
+                            modified = true;
+                        } else {
+                            lastWbLyric.hasPairedWbSync = true;
+                            ev.removed = true;
+                        }
+                        lastWbLyric = null;
+                    } else {
+                        ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                     }
                 } else {
                     ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
@@ -4134,6 +4165,9 @@ public final class MidiFixer {
                         }
                     }
                 }
+                if (newEv.metaType == META_WORDBOX && trackHasWbSync) {
+                    newEv.hasPairedWbSync = true;
+                }
                 events.add(insertAt, newEv);
             }
         }
@@ -4198,6 +4232,11 @@ public final class MidiFixer {
                     }
                 }
                 out.write(ev.rawBody, 0, ev.rawBody.length);
+            }
+            if (ev.hasPairedWbSync) {
+                writeVlq(out, 0);
+                writeWordBoxSyncSysEx(out);
+                emittedRunningStatus = 0;
             }
         }
 
@@ -4996,6 +5035,10 @@ public final class MidiFixer {
         int eventIndex = 0;
         int unparsedStart = -1;
         boolean modified = false;
+        boolean trackHasWbSync = false;
+        EditTrackEvent lastWbLyric = null;
+        long lastWbLyricOrigTick = -1;
+        boolean lastWbLyricRemoved = false;
 
         while (pos < end) {
             int eventStart = pos;
@@ -5076,6 +5119,9 @@ public final class MidiFixer {
                     long evKey = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
                     if (removeEventKeys != null && removeEventKeys.contains(Long.valueOf(evKey))) {
                         modified = true;
+                        lastWbLyric = null;
+                        lastWbLyricOrigTick = tick;
+                        lastWbLyricRemoved = true;
                         pos = nextPos;
                         eventIndex++;
                         continue;
@@ -5103,6 +5149,25 @@ public final class MidiFixer {
                         ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
                     }
                     events.add(ev);
+                    lastWbLyric = ev;
+                    lastWbLyricOrigTick = tick;
+                    lastWbLyricRemoved = false;
+                } else if (b == 0xF0 && isWordBoxSyncSysEx(data, payloadStart, payloadLen)) {
+                    trackHasWbSync = true;
+                    if (tick == lastWbLyricOrigTick && (lastWbLyricRemoved || lastWbLyric != null)) {
+                        if (!lastWbLyricRemoved && lastWbLyric != null) {
+                            lastWbLyric.hasPairedWbSync = true;
+                        }
+                        lastWbLyric = null;
+                        lastWbLyricRemoved = false;
+                        lastWbLyricOrigTick = -1;
+                    } else {
+                        EditTrackEvent ev = new EditTrackEvent();
+                        ev.tick = tick;
+                        ev.origEventIndex = eventIndex;
+                        ev.rawBody = Arrays.copyOfRange(data, pos, nextPos);
+                        events.add(ev);
+                    }
                 } else {
                     EditTrackEvent ev = new EditTrackEvent();
                     ev.tick = tick;
@@ -5175,6 +5240,9 @@ public final class MidiFixer {
                 ins.metaType = spec.metaType;
                 ins.isMetaEdit = true;
                 ins.payload = spec.payload;
+                if (ins.metaType == META_WORDBOX && trackHasWbSync) {
+                    ins.hasPairedWbSync = true;
+                }
                 events.add(ins);
             }
             modified = true;
@@ -5241,6 +5309,11 @@ public final class MidiFixer {
                     }
                 }
                 out.write(ev.rawBody, 0, ev.rawBody.length);
+            }
+            if (ev.hasPairedWbSync) {
+                writeVlq(out, 0);
+                writeWordBoxSyncSysEx(out);
+                emittedRunningStatus = 0;
             }
         }
         if (unparsedStart >= 0 && unparsedStart < end) {
