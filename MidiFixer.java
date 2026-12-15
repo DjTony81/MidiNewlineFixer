@@ -4284,11 +4284,11 @@ public final class MidiFixer {
             if (c == '\r' || c == '\n') {
                 firstInLine = true;
                 i++;
-            } else if (Character.isWhitespace(c)) {
+            } else if (isAsciiWhitespace(c)) {
                 i++;
             } else {
                 int start = i;
-                while (i < n && !Character.isWhitespace(lyricsText.charAt(i))) {
+                while (i < n && !isAsciiWhitespace(lyricsText.charAt(i))) {
                     i++;
                 }
                 words.add(new WbTextWord(lyricsText.substring(start, i), firstInLine, start, i));
@@ -4296,6 +4296,10 @@ public final class MidiFixer {
             }
         }
         return words;
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\f';
     }
 
     public static WordBoxFitResult fitTextIntoWordBox(byte[] data, String lyricsText, WordBoxFitOptions opts) {
