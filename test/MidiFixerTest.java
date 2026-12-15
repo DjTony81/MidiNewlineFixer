@@ -837,15 +837,28 @@ public class MidiFixerTest {
         MidiFixer.PreviewData inlinePrev = MidiFixer.buildPreview(inlineSmf, new MidiFixer.Options());
         assertEquals("Prima riga", inlinePrev.afterText, "inline All right reserved stripped");
 
-        // 3. On second line (not first line) -> must NOT be stripped
-        byte[] secondLineSmf = buildSmf(buildTrack(
-                metaEvent(0, 0x05, "Titolo\rAll rights reserved".getBytes(StandardCharsets.ISO_8859_1)),
+        // 3. On second / middle line (without quotes) -> stripped without blank lines
+        byte[] middleLineSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Titolo\rAll right reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
         ));
-        MidiFixer.PreviewData secondPrev = MidiFixer.buildPreview(secondLineSmf, new MidiFixer.Options());
-        assertEquals("Titolo\nAll rights reserved", secondPrev.afterText, "non-first line kept");
+        MidiFixer.PreviewData middlePrev = MidiFixer.buildPreview(middleLineSmf, new MidiFixer.Options());
+        assertEquals("Titolo\nRiga 2", middlePrev.afterText, "middle-line All right reserved stripped");
 
-        // 4. Accented letters around notice -> must NOT be stripped
+        // 4. Multi-event on a later line + final line without trailing newline
+        byte[] multiLaterSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Prima riga\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "All ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "right ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "reserved\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "Seconda riga\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "All rights reserved".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData multiLaterPrev = MidiFixer.buildPreview(multiLaterSmf, new MidiFixer.Options());
+        assertEquals("Prima riga\nSeconda riga\n", multiLaterPrev.afterText, "later multi-event and trailing lines stripped");
+
+        // 5. Accented letters around notice -> must NOT be stripped
         byte[] accentedSmf = buildSmf(buildTrack(
                 metaEvent(0, 0x05, "\u00c8 All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
@@ -853,16 +866,17 @@ public class MidiFixerTest {
         MidiFixer.PreviewData accentedPrev = MidiFixer.buildPreview(accentedSmf, new MidiFixer.Options());
         assertEquals("\u00c8 All rights reserved\nRiga 2", accentedPrev.afterText, "accented line kept");
 
-        // 5. Earlier line in disabled Text channel prevents stripping later Lyric notice
-        byte[] disabledEarlierSmf = buildSmf(buildTrack(
-                metaEvent(0, 0x01, "Titolo iniziale\r".getBytes(StandardCharsets.ISO_8859_1)),
-                metaEvent(10, 0x05, "All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+        // 6. Notice split across a disabled Text event -> must NOT be stripped
+        byte[] disabledSplitSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "All ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(5, 0x01, "non-target ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(5, 0x05, "right reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
         ));
         MidiFixer.Options lyricOnly = new MidiFixer.Options();
         lyricOnly.fixText = false;
-        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledEarlierSmf, lyricOnly);
-        assertEquals(0, disabledRes.lyricFixes, "later lyric notice kept when disabled text precedes it");
+        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledSplitSmf, lyricOnly);
+        assertEquals(0, disabledRes.lyricFixes, "notice interrupted by disabled text event not stripped");
         passed++;
     }
 
