@@ -282,7 +282,7 @@ public final class MidiFixer {
             while (pos < end) {
                 VlqResult delta = readVlq(data, pos, end);
                 if (!delta.ok) {
-                    break;
+                    return null;
                 }
                 tick += delta.value;
                 if (tick > maxTick) {
@@ -290,18 +290,18 @@ public final class MidiFixer {
                 }
                 pos = delta.nextPos;
                 if (pos >= end) {
-                    break;
+                    return null;
                 }
 
                 int b = data[pos] & 0xFF;
                 if (b == 0xFF) {
                     if (pos + 2 >= end) {
-                        break;
+                        return null;
                     }
                     int metaType = data[pos + 1] & 0xFF;
                     VlqResult lenRes = readVlq(data, pos + 2, end);
                     if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
-                        break;
+                        return null;
                     }
                     int nextPos = lenRes.nextPos + (int) lenRes.value;
                     if (metaType == 0x21 && lenRes.value == 1) {
@@ -335,7 +335,7 @@ public final class MidiFixer {
                     runningStatus = 0;
                     VlqResult lenRes = readVlq(data, pos + 1, end);
                     if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
-                        break;
+                        return null;
                     }
                     int nextPos = lenRes.nextPos + (int) lenRes.value;
                     MergedEvent me = new MergedEvent();
@@ -351,7 +351,7 @@ public final class MidiFixer {
                     int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
                     int nextPos = pos + 1 + dataBytes;
                     if (nextPos > end) {
-                        break;
+                        return null;
                     }
                     MergedEvent me = new MergedEvent();
                     me.absTick = tick;
@@ -363,12 +363,12 @@ public final class MidiFixer {
                     pos = nextPos;
                 } else if (b < 0x80) {
                     if (runningStatus < 0x80 || runningStatus > 0xEF) {
-                        break;
+                        return null;
                     }
                     int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
                     int nextPos = pos + dataBytes;
                     if (nextPos > end) {
-                        break;
+                        return null;
                     }
                     byte[] body = new byte[1 + dataBytes];
                     body[0] = (byte) runningStatus;
@@ -388,7 +388,7 @@ public final class MidiFixer {
                     int dataBytes = (b == 0xF1 || b == 0xF3) ? 1 : (b == 0xF2 ? 2 : 0);
                     int nextPos = pos + 1 + dataBytes;
                     if (nextPos > end) {
-                        break;
+                        return null;
                     }
                     MergedEvent me = new MergedEvent();
                     me.absTick = tick;
@@ -487,48 +487,57 @@ public final class MidiFixer {
                 || (smfFormat == 2 && mtrkRanges.size() <= 1);
 
         if (needsFormat0) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
-            byte[] header = Arrays.copyOfRange(data, 0, headerEnd);
-            header[8] = 0;
-            header[9] = 0;
-            int outTracks = mtrkRanges.isEmpty() ? 0 : 1;
-            header[10] = (byte) ((outTracks >> 8) & 0xFF);
-            header[11] = (byte) (outTracks & 0xFF);
-            out.write(header, 0, header.length);
-
-            int lyricFixes = 0;
-            int textFixes = 0;
-            int crossFixes = 0;
-            int tracksMod = 0;
-
+            byte[] mergedTrack = null;
+            boolean mergeOk = true;
             if (!mtrkRanges.isEmpty()) {
-                byte[] mergedTrack = (mtrkRanges.size() == 1)
+                mergedTrack = (mtrkRanges.size() == 1)
                         ? Arrays.copyOfRange(data, mtrkRanges.get(0)[0], mtrkRanges.get(0)[1])
                         : mergeTracksToFormat0(data, mtrkRanges);
-                TrackResult tr = fixTrack(mergedTrack, 0, mergedTrack.length, options);
-                lyricFixes = tr.lyricFixes;
-                textFixes = tr.textFixes;
-                crossFixes = tr.crossEventFixes;
-                byte[] finalTrack = tr.modified ? tr.newTrackBytes : mergedTrack;
-                tracksMod = 1;
-                out.write('M');
-                out.write('T');
-                out.write('r');
-                out.write('k');
-                writeUInt32BE(out, finalTrack.length);
-                out.write(finalTrack, 0, finalTrack.length);
+                if (mergedTrack == null) {
+                    mergeOk = false;
+                }
             }
+            if (mergeOk) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+                byte[] header = Arrays.copyOfRange(data, 0, headerEnd);
+                header[8] = 0;
+                header[9] = 0;
+                int outTracks = mtrkRanges.isEmpty() ? 0 : 1;
+                header[10] = (byte) ((outTracks >> 8) & 0xFF);
+                header[11] = (byte) (outTracks & 0xFF);
+                out.write(header, 0, header.length);
 
-            for (int i = 0; i < nonMtrkChunks.size(); i++) {
-                int[] c = nonMtrkChunks.get(i);
-                out.write(data, c[0], c[1]);
-            }
-            if (trailingStart >= 0 && trailingStart < data.length) {
-                out.write(data, trailingStart, data.length - trailingStart);
-            }
+                int lyricFixes = 0;
+                int textFixes = 0;
+                int crossFixes = 0;
+                int tracksMod = 0;
 
-            return new Result(true, fromRiff, lyricFixes, textFixes, crossFixes, tracksMod,
-                    out.toByteArray(), null, true);
+                if (mergedTrack != null) {
+                    TrackResult tr = fixTrack(mergedTrack, 0, mergedTrack.length, options);
+                    lyricFixes = tr.lyricFixes;
+                    textFixes = tr.textFixes;
+                    crossFixes = tr.crossEventFixes;
+                    byte[] finalTrack = tr.modified ? tr.newTrackBytes : mergedTrack;
+                    tracksMod = 1;
+                    out.write('M');
+                    out.write('T');
+                    out.write('r');
+                    out.write('k');
+                    writeUInt32BE(out, finalTrack.length);
+                    out.write(finalTrack, 0, finalTrack.length);
+                }
+
+                for (int i = 0; i < nonMtrkChunks.size(); i++) {
+                    int[] c = nonMtrkChunks.get(i);
+                    out.write(data, c[0], c[1]);
+                }
+                if (trailingStart >= 0 && trailingStart < data.length) {
+                    out.write(data, trailingStart, data.length - trailingStart);
+                }
+
+                return new Result(true, fromRiff, lyricFixes, textFixes, crossFixes, tracksMod,
+                        out.toByteArray(), null, true);
+            }
         }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);

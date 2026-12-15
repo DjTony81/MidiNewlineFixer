@@ -8,6 +8,7 @@ import javax.sound.midi.MetaMessage;
 import javax.sound.midi.MidiEvent;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
+import javax.sound.midi.ShortMessage;
 import javax.sound.midi.Track;
 
 /**
@@ -38,6 +39,7 @@ public class MidiFixerTest {
         testCollapseNewlinesAcrossSpacesMixedMetaAndChords();
         testSpacedChordsAndCrossEventCollapse();
         testAutoConvertFormat1ToFormat0();
+        testFormat0PreservesMidiPortAndSkipsTruncatedMerge();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -749,6 +751,62 @@ public class MidiFixerTest {
         MidiFixer.Result second = MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options());
         assertTrue(!second.convertedToFormat0 && !second.modified() && second.totalFixes() == 0,
                 "Format 0 output is idempotent");
+        passed++;
+    }
+
+    private static void testFormat0PreservesMidiPortAndSkipsTruncatedMerge() throws Exception {
+        // 1. Interleaved MIDI Port (FF 21 01) routing across two tracks
+        byte[] tPort0 = buildTrack(
+                metaEvent(0, 0x21, new byte[]{0x00}),
+                rawEvent(10, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(30, new byte[]{(byte) 0x80, 60, 0}), // tick 40
+                endOfTrack(0)
+        );
+        byte[] tPort1 = buildTrack(
+                metaEvent(0, 0x21, new byte[]{0x01}),
+                rawEvent(20, new byte[]{(byte) 0x90, 64, 100}), // tick 20
+                endOfTrack(0)
+        );
+        MidiFixer.Result portRes = MidiFixer.fixBytes(buildSmf(tPort0, tPort1), new MidiFixer.Options());
+        assertTrue(portRes.convertedToFormat0 && portRes.modified(), "port test converted to Format 0");
+        Sequence portSeq = MidiSystem.getSequence(new ByteArrayInputStream(portRes.outputBytes));
+        Track merged = portSeq.getTracks()[0];
+        // Expect port switches: port 0 before tick 10, port 1 before tick 20, port 0 restored before tick 40
+        int activePort = -1;
+        int notesChecked = 0;
+        for (int i = 0; i < merged.size(); i++) {
+            MidiEvent ev = merged.get(i);
+            if (ev.getMessage() instanceof MetaMessage) {
+                MetaMessage mm = (MetaMessage) ev.getMessage();
+                if (mm.getType() == 0x21 && mm.getData().length == 1) {
+                    activePort = mm.getData()[0] & 0xFF;
+                }
+            } else if (ev.getMessage() instanceof ShortMessage) {
+                ShortMessage sm = (ShortMessage) ev.getMessage();
+                if (sm.getData1() == 60) {
+                    assertEquals(0, activePort, "note 60 stays on port 0");
+                    notesChecked++;
+                } else if (sm.getData1() == 64) {
+                    assertEquals(1, activePort, "note 64 stays on port 1");
+                    notesChecked++;
+                }
+            }
+        }
+        assertEquals(3, notesChecked, "all 3 notes checked with correct MIDI port");
+
+        // 2. Truncated/unparseable track must NOT be silently dropped by Format 0 merge
+        byte[] goodTrack = buildTrack(
+                metaEvent(0, 0x05, "Ciao\r\nMondo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        );
+        byte[] brokenTrack = new byte[]{0x00, (byte) 0x90, 60}; // truncated Note On (missing velocity byte)
+        MidiFixer.Result truncRes = MidiFixer.fixBytes(buildSmf(goodTrack, brokenTrack), new MidiFixer.Options());
+        assertTrue(truncRes.validMidi && !truncRes.convertedToFormat0, "skips Format 0 merge on truncated track");
+        assertEquals(1, truncRes.lyricFixes, "still fixes valid track");
+        // Broken track's raw bytes preserved verbatim
+        int tl = truncRes.outputBytes.length;
+        assertEquals((int) 0x90, truncRes.outputBytes[tl - 2] & 0xFF, "truncated track byte preserved");
+        assertEquals(60, truncRes.outputBytes[tl - 1] & 0xFF, "truncated track tail preserved");
         passed++;
     }
 
