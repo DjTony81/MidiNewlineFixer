@@ -2764,20 +2764,54 @@ public final class MidiFixer {
         return tick;
     }
 
+    public static final class SyllableSpec {
+        public final long tick;
+        public final int metaType;
+        public final byte[] payload;
+
+        public SyllableSpec(long tick, int metaType, byte[] payload) {
+            this.tick = Math.max(0L, tick);
+            this.metaType = metaType;
+            this.payload = (payload != null) ? payload : new byte[0];
+        }
+    }
+
     public static byte[] applySyllableRetiming(byte[] data, List<SyllableMove> moves) {
         if (data == null || moves == null || moves.isEmpty()) {
             return data;
         }
+        return rewriteTrackSyllables(data, moves, null, -1, null);
+    }
+
+    public static byte[] replaceSyllables(byte[] data, Set<Long> removeEventKeys,
+                                          int targetTrackIndex, List<SyllableSpec> newSyllables) {
+        if (data == null) {
+            return null;
+        }
+        boolean hasRemovals = (removeEventKeys != null && !removeEventKeys.isEmpty());
+        boolean hasInsertions = (newSyllables != null && !newSyllables.isEmpty() && targetTrackIndex >= 0);
+        if (!hasRemovals && !hasInsertions) {
+            return data;
+        }
+        return rewriteTrackSyllables(data, Collections.<SyllableMove>emptyList(),
+                removeEventKeys, targetTrackIndex, newSyllables);
+    }
+
+    private static byte[] rewriteTrackSyllables(byte[] data, List<SyllableMove> moves,
+                                                Set<Long> removeEventKeys, int insertTrackIndex,
+                                                List<SyllableSpec> insertions) {
         if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
-            return applyRetimingToRiff(data, moves);
+            return applyRetimingToRiff(data, moves, removeEventKeys, insertTrackIndex, insertions);
         }
         if (matchesAscii(data, 0, "MThd")) {
-            return applyRetimingToSmf(data, moves);
+            return applyRetimingToSmf(data, moves, removeEventKeys, insertTrackIndex, insertions);
         }
         return data;
     }
 
-    private static byte[] applyRetimingToRiff(byte[] data, List<SyllableMove> moves) {
+    private static byte[] applyRetimingToRiff(byte[] data, List<SyllableMove> moves,
+                                              Set<Long> removeEventKeys, int insertTrackIndex,
+                                              List<SyllableSpec> insertions) {
         long riffSize = readUInt32LE(data, 4);
         int riffEnd = (int) Math.min(data.length, 8L + riffSize);
         if (riffEnd < 12) {
@@ -2802,7 +2836,7 @@ public final class MidiFixer {
             int pad = (chunkLen & 1) == 1 && (payloadStart + chunkLen < riffEnd) ? 1 : 0;
             if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
                 byte[] smf = Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
-                byte[] outSmf = applyRetimingToSmf(smf, moves);
+                byte[] outSmf = applyRetimingToSmf(smf, moves, removeEventKeys, insertTrackIndex, insertions);
                 body.write(data, pos, 4);
                 writeUInt32LE(body, outSmf.length);
                 body.write(outSmf, 0, outSmf.length);
@@ -2831,7 +2865,9 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
-    private static byte[] applyRetimingToSmf(byte[] data, List<SyllableMove> moves) {
+    private static byte[] applyRetimingToSmf(byte[] data, List<SyllableMove> moves,
+                                             Set<Long> removeEventKeys, int insertTrackIndex,
+                                             List<SyllableSpec> insertions) {
         long headerLen = readUInt32BE(data, 4);
         if (headerLen < 6 || 8L + headerLen > data.length) {
             return data;
@@ -2852,7 +2888,8 @@ public final class MidiFixer {
             int chunkLen = (int) chunkLenLong;
             int payloadStart = pos + 8;
             if (isMTrk) {
-                byte[] newTrack = retimeTrack(data, payloadStart, payloadStart + chunkLen, trackIndex, moves);
+                byte[] newTrack = retimeTrack(data, payloadStart, payloadStart + chunkLen, trackIndex,
+                        moves, removeEventKeys, insertTrackIndex, insertions);
                 out.write('M');
                 out.write('T');
                 out.write('r');
@@ -2871,15 +2908,30 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
-    private static byte[] retimeTrack(byte[] data, int start, int end, int trackIndex, List<SyllableMove> moves) {
+    private static byte[] retimeTrack(byte[] data, int start, int end, int trackIndex,
+                                      List<SyllableMove> moves, Set<Long> removeEventKeys,
+                                      int insertTrackIndex, List<SyllableSpec> insertions) {
         Map<Integer, SyllableMove> moveMap = new java.util.HashMap<Integer, SyllableMove>();
-        for (int i = 0; i < moves.size(); i++) {
-            SyllableMove m = moves.get(i);
-            if (m.trackIndex == trackIndex) {
-                moveMap.put(Integer.valueOf(m.eventIndex), m);
+        if (moves != null) {
+            for (int i = 0; i < moves.size(); i++) {
+                SyllableMove m = moves.get(i);
+                if (m.trackIndex == trackIndex) {
+                    moveMap.put(Integer.valueOf(m.eventIndex), m);
+                }
             }
         }
-        if (moveMap.isEmpty()) {
+        boolean hasRemovalsForTrack = false;
+        if (removeEventKeys != null && !removeEventKeys.isEmpty()) {
+            for (Long key : removeEventKeys) {
+                if ((int) (key.longValue() >>> 32) == trackIndex) {
+                    hasRemovalsForTrack = true;
+                    break;
+                }
+            }
+        }
+        boolean hasInsertionsForTrack = (trackIndex == insertTrackIndex
+                && insertions != null && !insertions.isEmpty());
+        if (moveMap.isEmpty() && !hasRemovalsForTrack && !hasInsertionsForTrack) {
             return Arrays.copyOfRange(data, start, end);
         }
 
@@ -2926,6 +2978,13 @@ public final class MidiFixer {
                 ev.origEventIndex = eventIndex;
                 ev.metaType = metaType;
                 ev.isEndOfTrack = (metaType == 0x2F);
+                long evKey = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
+                if (!ev.isEndOfTrack && removeEventKeys != null && removeEventKeys.contains(Long.valueOf(evKey))) {
+                    modified = true;
+                    pos = nextPos;
+                    eventIndex++;
+                    continue;
+                }
                 SyllableMove mv = moveMap.get(Integer.valueOf(eventIndex));
                 if (mv != null && !ev.isEndOfTrack) {
                     long nt = Math.max(0L, mv.newTick);
@@ -3017,6 +3076,20 @@ public final class MidiFixer {
                 pos = nextPos;
                 eventIndex++;
             }
+        }
+
+        if (hasInsertionsForTrack) {
+            for (int i = 0; i < insertions.size(); i++) {
+                SyllableSpec spec = insertions.get(i);
+                EditTrackEvent ins = new EditTrackEvent();
+                ins.tick = spec.tick;
+                ins.origEventIndex = eventIndex + i;
+                ins.metaType = spec.metaType;
+                ins.isMetaEdit = true;
+                ins.payload = spec.payload;
+                events.add(ins);
+            }
+            modified = true;
         }
 
         if (!modified) {

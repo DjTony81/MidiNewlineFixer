@@ -43,6 +43,7 @@ public class MidiFixerTest {
         testStripAllRightsReservedFirstLine();
         testExtractMidiNotesAndSyllableRetiming();
         testAutoInsertNewlinesByLengthAndTimeGap();
+        testImportExportLyricsAndReplaceSyllables();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1021,6 +1022,91 @@ public class MidiFixerTest {
         writeVlq(out, data.length);
         out.write(data, 0, data.length);
         return out.toByteArray();
+    }
+
+    private static void testImportExportLyricsAndReplaceSyllables() throws Exception {
+        // 1. Export with '|' separator and exact round-trip via parseImportedLyrics
+        java.util.List<String> origSyllables = Arrays.asList("Ci", "ao ", "\nmon", "do");
+        String withPipe = SyllableNoteEditorDialog.formatLyricsForExport(origSyllables, true);
+        assertEquals("Ci|ao \nmon|do", withPipe, "Export with pipe separator");
+        java.util.List<String> parsedPipe = SyllableNoteEditorDialog.parseImportedLyrics(withPipe);
+        assertEquals(origSyllables, parsedPipe, "Round-trip pipe lyrics should match exactly");
+
+        // 2. Plain text export and import (word-per-syllable with newline prefix on line 2+)
+        String plain = SyllableNoteEditorDialog.formatLyricsForExport(origSyllables, false);
+        assertEquals("Ciao \nmondo", plain, "Plain text export");
+        java.util.List<String> parsedPlain = SyllableNoteEditorDialog.parseImportedLyrics("Prima riga\nSeconda riga");
+        assertEquals(Arrays.asList("Prima ", "riga", "\nSeconda ", "riga"), parsedPlain,
+                "Plain text import splits words and preserves line breaks");
+
+        // 3. Replace existing lyrics with different syllable count while preserving notes & chords
+        byte[] track = buildTrack(
+                rawEvent(0, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x01, "Cm7".getBytes(StandardCharsets.ISO_8859_1)), // chord (must survive)
+                metaEvent(0, 0x05, "Vec".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x80, 60, 0}),
+                rawEvent(0, new byte[]{(byte) 0x90, 64, 100}),
+                metaEvent(0, 0x05, "chia".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x80, 64, 0}),
+                rawEvent(0, new byte[]{(byte) 0x90, 67, 100}),
+                rawEvent(480, new byte[]{(byte) 0x80, 67, 0}),
+                endOfTrack(0)
+        );
+        byte[] smf = buildSmf(track);
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        java.util.Set<Long> removeKeys = new java.util.LinkedHashSet<Long>();
+        for (MidiFixer.PreviewEvent ev : prev.beforeEvents) {
+            if (!ev.chord) {
+                removeKeys.add(Long.valueOf((((long) ev.trackIndex) << 32) | (ev.eventIndex & 0xFFFFFFFFL)));
+            }
+        }
+        assertEquals(2, removeKeys.size(), "Two non-chord lyrics to remove");
+
+        java.util.List<MidiFixer.SyllableSpec> newSpecs = Arrays.asList(
+                new MidiFixer.SyllableSpec(0, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("Nuo")),
+                new MidiFixer.SyllableSpec(480, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("va ")),
+                new MidiFixer.SyllableSpec(960, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("\nfra")),
+                new MidiFixer.SyllableSpec(1440, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("se"))
+        );
+        byte[] replaced = MidiFixer.replaceSyllables(smf, removeKeys, 0, newSpecs);
+
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(replaced));
+        MidiFixer.MidiTimingInfo notesInfo = MidiFixer.extractMidiNotes(replaced);
+        assertEquals(3, notesInfo.notes.size(), "All 3 MIDI notes must be preserved");
+        MidiFixer.PreviewData afterPrev = MidiFixer.buildPreview(replaced, new MidiFixer.Options());
+        int chordCount = 0;
+        java.util.List<String> newLyricTexts = new java.util.ArrayList<String>();
+        for (MidiFixer.PreviewEvent ev : afterPrev.beforeEvents) {
+            if (ev.chord) {
+                chordCount++;
+            } else {
+                newLyricTexts.add(MidiFixer.renderEventPayload(ev.payload, false));
+            }
+        }
+        assertEquals(1, chordCount, "Chord event must be preserved");
+        assertEquals(Arrays.asList("Nuo", "va ", "\nfra", "se"), newLyricTexts,
+                "Replaced lyrics should match imported specs");
+        assertTrue(seq.getTracks()[0].size() > 0, "Replaced SMF must remain valid");
+
+        // 4. Insert lyrics into a MIDI file with zero existing lyrics
+        byte[] noLyricsTrack = buildTrack(
+                rawEvent(0, new byte[]{(byte) 0x90, 62, 100}),
+                rawEvent(480, new byte[]{(byte) 0x80, 62, 0}),
+                endOfTrack(0)
+        );
+        byte[] noLyricsSmf = buildSmf(noLyricsTrack);
+        byte[] inserted = MidiFixer.replaceSyllables(
+                noLyricsSmf,
+                java.util.Collections.<Long>emptySet(),
+                0,
+                Arrays.asList(new MidiFixer.SyllableSpec(0, MidiFixer.META_LYRIC, MidiFixer.encodeEditedText("Solo")))
+        );
+        MidiFixer.PreviewData insPrev = MidiFixer.buildPreview(inserted, new MidiFixer.Options());
+        assertEquals(1, insPrev.beforeEvents.size(), "Inserted lyric event present in MIDI without original lyrics");
+        assertEquals("Solo", MidiFixer.renderEventPayload(insPrev.beforeEvents.get(0).payload, false),
+                "Inserted lyric text matches");
+        assertEquals(1, MidiFixer.extractMidiNotes(inserted).notes.size(), "Original note preserved");
+        passed++;
     }
 
     private static byte[] rawEvent(long delta, byte[] body) {
