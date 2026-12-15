@@ -1505,22 +1505,26 @@ public class MidiFixerTest {
                 "WORDBOX export should convert chords to 00 01 SysEx");
         assertEquals(1, prev.hiddenChordCount, "WORDBOX 00 01 chord should be hidden by default");
 
-        // Find non-chord WORDBOX events and edit, remove, and insert via applyEditedEvents
+        // Find non-chord WORDBOX events: syllables of the same line must be grouped into ONE 04..07 line event
         List<MidiFixer.PreviewEvent> wbEvents = new ArrayList<MidiFixer.PreviewEvent>();
         for (MidiFixer.PreviewEvent pe : prev.afterEvents) {
             if (!pe.chord && pe.metaType == MidiFixer.META_WORDBOX) {
                 wbEvents.add(pe);
             }
         }
-        assertEquals(3, wbEvents.size(), "Should have 3 WORDBOX lyric events");
+        assertEquals(2, wbEvents.size(), "Syllables on the same line must be grouped into 1 WORDBOX line event (2 lines total)");
+        assertEquals("Prima riga\r", new String(wbEvents.get(0).payload, StandardCharsets.ISO_8859_1),
+                "First WORDBOX line event must contain full line 'Prima riga\\r'");
+        assertEquals("Seconda", new String(wbEvents.get(1).payload, StandardCharsets.ISO_8859_1),
+                "Second WORDBOX line event must contain 'Seconda'");
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
-        overrides.put(Long.valueOf(wbEvents.get(0).key()), "MODIFICATA ".getBytes(StandardCharsets.ISO_8859_1));
+        overrides.put(Long.valueOf(wbEvents.get(0).key()), "MODIFICATA riga\r".getBytes(StandardCharsets.ISO_8859_1));
         Set<Long> removed = new LinkedHashSet<Long>();
-        removed.add(Long.valueOf(wbEvents.get(2).key()));
+        removed.add(Long.valueOf(wbEvents.get(1).key()));
         List<MidiFixer.InsertedEvent> inserted = new ArrayList<MidiFixer.InsertedEvent>();
         inserted.add(new MidiFixer.InsertedEvent(
-                wbEvents.get(1).trackIndex, wbEvents.get(1).tick + 50,
+                wbEvents.get(0).trackIndex, wbEvents.get(0).tick + 150,
                 MidiFixer.META_WORDBOX, "NUOVA".getBytes(StandardCharsets.ISO_8859_1), 0));
 
         byte[] edited = MidiFixer.applyEditedEvents(prev.baseAfterBytes, overrides, removed, inserted);
