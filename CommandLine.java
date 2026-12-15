@@ -174,6 +174,42 @@ public final class CommandLine {
                 options.fixText = false;
             } else if (arg.equals("-no-cross-event") || arg.equals("--no-cross-event")) {
                 options.fixCrossEvent = false;
+            } else if (arg.equals("-auto-newline") || arg.equals("--auto-newline")) {
+                options.autoInsertNewlines = true;
+            } else if (arg.equals("-max-chars") || arg.equals("--max-chars")) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                try {
+                    int val = Integer.parseInt(args[++i]);
+                    if (val < 8) {
+                        System.err.println("Errore: " + arg + " deve essere >= 8");
+                        return 2;
+                    }
+                    options.autoInsertNewlines = true;
+                    options.autoNewlineMaxChars = val;
+                } catch (NumberFormatException ex) {
+                    System.err.println("Errore: valore non valido per " + arg);
+                    return 2;
+                }
+            } else if (arg.equals("-gap-ms") || arg.equals("--gap-ms")) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                try {
+                    int val = Integer.parseInt(args[++i]);
+                    if (val < 50) {
+                        System.err.println("Errore: " + arg + " deve essere >= 50");
+                        return 2;
+                    }
+                    options.autoInsertNewlines = true;
+                    options.autoNewlineGapMs = val;
+                } catch (NumberFormatException ex) {
+                    System.err.println("Errore: valore non valido per " + arg);
+                    return 2;
+                }
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
                 quiet = true;
             } else if (arg.equals("-ext") || arg.equals("--ext")) {
@@ -301,6 +337,9 @@ public final class CommandLine {
         System.out.println("  -no-lyric          Non modificare i meta-eventi Lyric (FF 05)");
         System.out.println("  -no-text           Non modificare i meta-eventi Text (FF 01)");
         System.out.println("  -no-cross-event    Non unire 0D/0A divisi tra due eventi consecutivi");
+        System.out.println("  -auto-newline      Inserisce automaticamente 0D nei testi senza a capo");
+        System.out.println("  -max-chars <N>     Lunghezza massima riga in caratteri (default: 36, attiva -auto-newline)");
+        System.out.println("  -gap-ms <ms>       Pausa minima tra sillabe/note in ms (default: 1200, attiva -auto-newline)");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
         System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");

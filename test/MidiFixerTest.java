@@ -42,6 +42,7 @@ public class MidiFixerTest {
         testFormat0PreservesMidiPortAndSkipsTruncatedMerge();
         testStripAllRightsReservedFirstLine();
         testExtractMidiNotesAndSyllableRetiming();
+        testAutoInsertNewlinesByLengthAndTimeGap();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -919,6 +920,71 @@ public class MidiFixerTest {
         assertEquals(3, afterInfo.notes.size(), "all 3 notes intact after retiming across running status");
         assertEquals(240L, afterInfo.notes.get(1).startTick, "E4 start tick intact");
         assertEquals(360L, afterInfo.notes.get(2).startTick, "G4 start tick intact");
+        passed++;
+    }
+
+    private static void testAutoInsertNewlinesByLengthAndTimeGap() throws Exception {
+        // 1. Time gap using Set Tempo (120 BPM = 500000 us/quarter, PPQN = 120 -> 120 ticks = 500 ms)
+        byte[] tempo120 = new byte[]{0x07, (byte) 0xA1, 0x20};
+        byte[] gapSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x51, tempo120),
+                metaEvent(0, 0x05, "Ciao ".getBytes(StandardCharsets.ISO_8859_1)),     // 0 ms
+                metaEvent(60, 0x05, "mon".getBytes(StandardCharsets.ISO_8859_1)),      // 250 ms
+                metaEvent(60, 0x05, "do".getBytes(StandardCharsets.ISO_8859_1)),       // 500 ms
+                metaEvent(360, 0x05, " Nuova ".getBytes(StandardCharsets.ISO_8859_1)), // 2000 ms (gap = 1500 ms)
+                metaEvent(60, 0x05, "riga".getBytes(StandardCharsets.ISO_8859_1)),     // 2250 ms
+                endOfTrack(10)
+        ));
+        // Default options: disabled
+        MidiFixer.PreviewData offPrev = MidiFixer.buildPreview(gapSmf, new MidiFixer.Options());
+        assertEquals("Ciao mondo Nuova riga", offPrev.afterText, "auto-newline off by default");
+
+        MidiFixer.Options optGap = new MidiFixer.Options();
+        optGap.autoInsertNewlines = true;
+        optGap.autoNewlineMaxChars = 36;
+        optGap.autoNewlineGapMs = 1000;
+        MidiFixer.PreviewData gapPrev = MidiFixer.buildPreview(gapSmf, optGap);
+        assertEquals("Ciao mondo\nNuova riga", gapPrev.afterText, "auto-newline inserted on 1500ms gap");
+        // Idempotent second pass
+        MidiFixer.Result gapPass2 = MidiFixer.fixBytes(gapPrev.baseAfterBytes, optGap);
+        assertTrue(!gapPass2.modified() && gapPass2.totalFixes() == 0, "auto-newline idempotent");
+
+        // 2. Word-boundary aware line length across split syllables
+        byte[] lenSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Una ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "not".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "te ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "bel".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "lis".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "si".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "ma ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(20, 0x05, "qui".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options optLen = new MidiFixer.Options();
+        optLen.autoInsertNewlines = true;
+        optLen.autoNewlineMaxChars = 16;
+        optLen.autoNewlineGapMs = 5000;
+        MidiFixer.PreviewData lenPrev = MidiFixer.buildPreview(lenSmf, optLen);
+        assertEquals("Una notte \nbellissima qui", lenPrev.afterText, "breaks at word boundary before 'bellissima'");
+
+        // 3. Single long event without any newline
+        byte[] singleSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Questa frase lunga senza ritorno a capo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options optSingle = new MidiFixer.Options();
+        optSingle.autoInsertNewlines = true;
+        optSingle.autoNewlineMaxChars = 18;
+        optSingle.autoNewlineGapMs = 5000;
+        MidiFixer.PreviewData singlePrev = MidiFixer.buildPreview(singleSmf, optSingle);
+        String[] lines = singlePrev.afterText.split("\n", -1);
+        assertTrue(lines.length >= 3, "single long event wrapped into multiple lines");
+        for (int i = 0; i < lines.length; i++) {
+            assertTrue(lines[i].length() <= 18, "wrapped line <= maxChars: " + lines[i]);
+        }
+        MidiFixer.Result singlePass2 = MidiFixer.fixBytes(singlePrev.baseAfterBytes, optSingle);
+        assertTrue(!singlePass2.modified() && singlePass2.totalFixes() == 0, "single event wrap idempotent");
         passed++;
     }
 
