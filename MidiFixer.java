@@ -304,10 +304,14 @@ public final class MidiFixer {
                         return null;
                     }
                     int nextPos = lenRes.nextPos + (int) lenRes.value;
+                    if (metaType == 0x2F) {
+                        pos = nextPos;
+                        break;
+                    }
                     if (metaType == 0x21 && lenRes.value == 1) {
                         currentPort = data[lenRes.nextPos] & 0xFF;
                         anyPortUsed = true;
-                    } else if (metaType != 0x2F) {
+                    } else {
                         boolean dropTrackName = false;
                         if (metaType == 0x03) {
                             if (tIdx > 0) {
