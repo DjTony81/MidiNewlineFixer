@@ -766,11 +766,14 @@ public final class MidiFixer {
             TrackEvent ev = events.get(i);
             if (ev.metaType == META_LYRIC && ev.hasNonNewlineMetaPayload) {
                 trackHasLyrics = true;
-            } else if (ev.metaType == META_TEXT && ev.isTargetMeta && ev.hasNonNewlineMetaPayload) {
-                if (isChordEvent(trackName, META_TEXT, ev.payload, false)) {
-                    unambiguousTextChords++;
-                } else if (!isChordEvent(trackName, META_TEXT, ev.payload, true)) {
-                    nonChordTextEvents++;
+            } else if (ev.metaType == META_TEXT && ev.hasNonNewlineMetaPayload) {
+                byte[] textPayload = extractMetaPayload(ev);
+                if (textPayload != null) {
+                    if (isChordEvent(trackName, META_TEXT, textPayload, false)) {
+                        unambiguousTextChords++;
+                    } else if (!isChordEvent(trackName, META_TEXT, textPayload, true)) {
+                        nonChordTextEvents++;
+                    }
                 }
             }
         }
@@ -1272,6 +1275,20 @@ public final class MidiFixer {
     private static final Pattern ALL_RIGHTS_RESERVED_LINE = Pattern.compile(
             "(?iu)^[^\\p{L}\\p{N}]*all\\s+rights?\\s+reserved[^\\p{L}\\p{N}]*$");
 
+    private static byte[] extractMetaPayload(TrackEvent ev) {
+        if (ev.isTargetMeta) {
+            return ev.payload;
+        }
+        if (ev.rawBody == null || ev.rawBody.length <= 2) {
+            return null;
+        }
+        VlqResult len = readVlq(ev.rawBody, 2, ev.rawBody.length);
+        if (len == null || len.nextPos + len.value > ev.rawBody.length) {
+            return null;
+        }
+        return Arrays.copyOfRange(ev.rawBody, len.nextPos, len.nextPos + (int) len.value);
+    }
+
     private static void stripLeadingAllRightsReservedLine(List<TrackEvent> events, String trackName,
                                                           boolean textChannelIsChords, TrackResult tr) {
         ByteArrayOutputStream firstLineBuf = new ByteArrayOutputStream();
@@ -1287,14 +1304,11 @@ public final class MidiFixer {
             }
             if (!ev.isTargetMeta) {
                 if (!started && (ev.metaType == META_LYRIC || ev.metaType == META_TEXT)
-                        && ev.hasNonNewlineMetaPayload && ev.rawBody != null && ev.rawBody.length > 2) {
-                    VlqResult len = readVlq(ev.rawBody, 2, ev.rawBody.length);
-                    if (len != null && len.nextPos + len.value <= ev.rawBody.length) {
-                        byte[] nonTargetPayload = Arrays.copyOfRange(
-                                ev.rawBody, len.nextPos, len.nextPos + (int) len.value);
-                        if (!isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
-                            return;
-                        }
+                        && ev.hasNonNewlineMetaPayload) {
+                    byte[] nonTargetPayload = extractMetaPayload(ev);
+                    if (nonTargetPayload != null
+                            && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
+                        return;
                     }
                 }
                 continue;
