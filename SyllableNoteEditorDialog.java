@@ -19,13 +19,19 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
-import java.nio.charset.CharacterCodingException;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
 import javax.sound.midi.Sequencer;
@@ -36,6 +42,7 @@ import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
+import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -43,6 +50,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.KeyStroke;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.ListSelectionModel;
 import javax.swing.Timer;
 import javax.swing.event.ListSelectionEvent;
@@ -87,6 +95,22 @@ public class SyllableNoteEditorDialog extends JDialog {
             this.displayText = MidiFixer.renderEventPayload(ev.payload, false);
             this.textEdited = false;
         }
+
+        SyllableRow(int trackIndex, long tick, String displayText) {
+            this.trackIndex = trackIndex;
+            this.eventIndex = -1;
+            this.originalTick = tick;
+            this.originalPayload = null;
+            this.tick = tick;
+            this.displayText = displayText;
+            this.textEdited = true;
+        }
+
+        SyllableRow copyOriginal() {
+            SyllableRow c = new SyllableRow(this.trackIndex, this.originalTick,
+                    this.originalPayload != null ? MidiFixer.renderEventPayload(this.originalPayload, false) : this.displayText);
+            return c;
+        }
     }
 
     private static final class ChannelItem {
@@ -104,11 +128,17 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
     }
 
+    private final String midiTitle;
     private final byte[] baseMidiBytes;
     private final SaveCallback saveCallback;
     private final MidiFixer.MidiTimingInfo timingInfo;
+    private final List<MidiFixer.PreviewEvent> originalPreviewEvents = new ArrayList<MidiFixer.PreviewEvent>();
+    private final Set<Long> originalEventKeys = new LinkedHashSet<Long>();
     private final List<SyllableRow> syllables = new ArrayList<SyllableRow>();
     private List<MidiFixer.MidiNote> activeNotes = new ArrayList<MidiFixer.MidiNote>();
+    private int defaultLyricTrackIndex = 0;
+    private boolean lyricsReplaced = false;
+    private File lastTextDir;
 
     private final JComboBox<ChannelItem> channelCombo = new JComboBox<ChannelItem>();
     private final JCheckBox autoAdvanceCheck = new JCheckBox("Auto-avanza al clic", true);
@@ -121,6 +151,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private final PianoRollPanel pianoRoll = new PianoRollPanel();
     private final PianoKeysHeader keysHeader = new PianoKeysHeader();
     private final BarRulerHeader rulerHeader = new BarRulerHeader();
+    private JScrollPane tableScroll;
     private JScrollPane rollScroll;
 
     private int minPitch = 48;
@@ -136,6 +167,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     public SyllableNoteEditorDialog(Window owner, String title, byte[] midiBytes,
                                     MidiFixer.Options options, SaveCallback saveCallback) {
         super(owner, "Editor avanzato sillabe / note — " + title, ModalityType.APPLICATION_MODAL);
+        this.midiTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "testo";
         this.baseMidiBytes = midiBytes;
         this.saveCallback = saveCallback;
         this.timingInfo = MidiFixer.extractMidiNotes(midiBytes);
@@ -143,7 +175,13 @@ public class SyllableNoteEditorDialog extends JDialog {
         MidiFixer.PreviewData preview = MidiFixer.buildPreview(midiBytes, options);
         for (int i = 0; i < preview.beforeEvents.size(); i++) {
             MidiFixer.PreviewEvent ev = preview.beforeEvents.get(i);
-            if (!ev.chord) {
+            if (!ev.chord && !isKaraokeMetadata(ev)) {
+                if (originalPreviewEvents.isEmpty()) {
+                    defaultLyricTrackIndex = ev.trackIndex;
+                }
+                originalPreviewEvents.add(ev);
+                long key = (((long) ev.trackIndex) << 32) | (ev.eventIndex & 0xFFFFFFFFL);
+                originalEventKeys.add(Long.valueOf(key));
                 syllables.add(new SyllableRow(ev));
             }
         }
@@ -200,6 +238,15 @@ public class SyllableNoteEditorDialog extends JDialog {
         autoAdvanceCheck.setToolTipText("Dopo aver agganciato una sillaba cliccando su una nota, seleziona automaticamente la sillaba successiva");
         top.add(autoAdvanceCheck);
 
+        JButton importTextBtn = new JButton("Importa testo...");
+        importTextBtn.setToolTipText("Importa un file .txt (testo semplice o sillabe separate da '|') mappandolo sulle posizioni o sulle note del canale selezionato");
+        importTextBtn.addActionListener(e -> importText());
+        JButton exportTextBtn = new JButton("Esporta testo...");
+        exportTextBtn.setToolTipText("Esporta le sillabe attuali in un file .txt (testo semplice o con separatore '|')");
+        exportTextBtn.addActionListener(e -> exportText());
+        top.add(importTextBtn);
+        top.add(exportTextBtn);
+
         root.add(top, BorderLayout.NORTH);
 
         // Left: Syllable table
@@ -225,7 +272,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             }
         });
 
-        JScrollPane tableScroll = new JScrollPane(syllableTable);
+        tableScroll = new JScrollPane(syllableTable);
         tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
 
         // Right: Piano roll
@@ -581,27 +628,411 @@ public class SyllableNoteEditorDialog extends JDialog {
     }
 
     private void resetAll() {
-        for (int i = 0; i < syllables.size(); i++) {
-            SyllableRow r = syllables.get(i);
-            r.tick = r.originalTick;
-            r.displayText = MidiFixer.renderEventPayload(r.originalPayload, false);
-            r.textEdited = false;
+        stopActiveCellEdit();
+        syllables.clear();
+        for (int i = 0; i < originalPreviewEvents.size(); i++) {
+            syllables.add(new SyllableRow(originalPreviewEvents.get(i)));
         }
+        lyricsReplaced = false;
         dirty = false;
-        tableModel.fireTableDataChanged();
-        if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
-            syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
         }
+        tableModel.fireTableDataChanged();
+        if (!syllables.isEmpty()) {
+            selectedSyllableIdx = Math.min(Math.max(0, selectedSyllableIdx), syllables.size() - 1);
+            syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
+        } else {
+            selectedSyllableIdx = -1;
+        }
+        pianoRoll.revalidate();
         pianoRoll.repaint();
+        rulerHeader.revalidate();
+        rulerHeader.repaint();
         updateStatus();
     }
 
-    private void saveChanges() {
+    private boolean stopActiveCellEdit() {
         if (syllableTable.isEditing()) {
             javax.swing.table.TableCellEditor editor = syllableTable.getCellEditor();
             if (editor != null && !editor.stopCellEditing()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void exportText() {
+        if (!stopActiveCellEdit()) {
+            return;
+        }
+        if (syllables.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Nessuna sillaba da esportare.", "Esporta testo",
+                    JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        Object[] choices = new Object[]{"Con separatore sillabe '|'", "Testo semplice", "Annulla"};
+        int mode = JOptionPane.showOptionDialog(
+                this,
+                "Scegli il formato di esportazione (.txt UTF-8):\n"
+                        + "- Con separatore '|': preserva i confini esatti delle sillabe per re-importazione fedele.\n"
+                        + "- Testo semplice: leggibile e modificabile liberamente in Blocco Note.",
+                "Esporta testo",
+                JOptionPane.YES_NO_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE,
+                null,
+                choices,
+                choices[0]);
+        if (mode != 0 && mode != 1) {
+            return;
+        }
+        boolean withPipe = (mode == 0);
+
+        JFileChooser fc = new JFileChooser(lastTextDir);
+        fc.setDialogTitle("Esporta testo");
+        fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
+        String baseName = midiTitle;
+        int dot = baseName.lastIndexOf('.');
+        if (dot > 0) {
+            baseName = baseName.substring(0, dot);
+        }
+        fc.setSelectedFile(new File(lastTextDir, baseName + ".txt"));
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File outFile = fc.getSelectedFile();
+        if (outFile == null) {
+            return;
+        }
+        if (!outFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
+            outFile = new File(outFile.getParentFile(), outFile.getName() + ".txt");
+        }
+        if (outFile.exists()) {
+            int overwrite = JOptionPane.showConfirmDialog(
+                    this,
+                    "Il file \"" + outFile.getName() + "\" esiste gia'. Vuoi sovrascriverlo?",
+                    "Conferma sovrascrittura",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (overwrite != JOptionPane.YES_OPTION) {
                 return;
             }
+        }
+        lastTextDir = outFile.getParentFile();
+
+        List<String> texts = new ArrayList<String>(syllables.size());
+        for (int i = 0; i < syllables.size(); i++) {
+            texts.add(syllables.get(i).displayText);
+        }
+        String exported = formatLyricsForExport(texts, withPipe);
+        try {
+            Files.write(outFile.toPath(), exported.getBytes(StandardCharsets.UTF_8));
+            statusLabel.setText("Testo esportato in: " + outFile.getAbsolutePath());
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Errore durante l'esportazione: " + ex.getMessage(),
+                    "Esporta testo", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void importText() {
+        if (!stopActiveCellEdit()) {
+            return;
+        }
+        JFileChooser fc = new JFileChooser(lastTextDir);
+        fc.setDialogTitle("Importa testo");
+        fc.setFileFilter(new FileNameExtensionFilter("File di testo (*.txt)", "txt"));
+        if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File inFile = fc.getSelectedFile();
+        if (inFile == null) {
+            return;
+        }
+        lastTextDir = inFile.getParentFile();
+
+        String rawText;
+        try {
+            byte[] rawBytes = Files.readAllBytes(inFile.toPath());
+            rawText = decodeTextFile(rawBytes);
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Errore lettura file: " + ex.getMessage(),
+                    "Importa testo", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        List<String> tokens = parseImportedLyrics(rawText);
+        if (tokens.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Il file di testo selezionato e' vuoto.",
+                    "Importa testo", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        // Validate MIDI encoding before replacing syllables
+        for (int i = 0; i < tokens.size(); i++) {
+            try {
+                MidiFixer.encodeEditedText(tokens.get(i));
+            } catch (IllegalArgumentException ex) {
+                JOptionPane.showMessageDialog(this,
+                        "Carattere non supportato nella sillaba #" + (i + 1) + ": " + tokens.get(i),
+                        "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+        }
+
+        boolean mapToNotes = syllables.isEmpty();
+        if (!syllables.isEmpty() && tokens.size() != syllables.size() && !activeNotes.isEmpty()) {
+            Object[] opts = new Object[]{"Aggancia alle note del canale", "Mantieni tick esistenti", "Annulla"};
+            int choice = JOptionPane.showOptionDialog(
+                    this,
+                    "Il file importato contiene " + tokens.size() + " sillabe (nel MIDI ce ne sono "
+                            + syllables.size() + ").\nCome vuoi posizionarle?",
+                    "Importa testo",
+                    JOptionPane.YES_NO_CANCEL_OPTION,
+                    JOptionPane.QUESTION_MESSAGE,
+                    null,
+                    opts,
+                    opts[0]);
+            if (choice != 0 && choice != 1) {
+                return;
+            }
+            mapToNotes = (choice == 0);
+        }
+
+        List<Long> targetTicks = computeImportedTicks(tokens.size(), mapToNotes);
+        List<Integer> prevTracks = new ArrayList<Integer>(syllables.size());
+        if (!mapToNotes) {
+            for (int i = 0; i < syllables.size(); i++) {
+                prevTracks.add(Integer.valueOf(syllables.get(i).trackIndex));
+            }
+        }
+        syllables.clear();
+        for (int i = 0; i < tokens.size(); i++) {
+            int trk = (!mapToNotes && i < prevTracks.size())
+                    ? prevTracks.get(i).intValue() : defaultLyricTrackIndex;
+            syllables.add(new SyllableRow(trk, targetTicks.get(i).longValue(), tokens.get(i)));
+        }
+        lyricsReplaced = true;
+        dirty = true;
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+        }
+        tableModel.fireTableDataChanged();
+        selectSyllable(0, true);
+        pianoRoll.revalidate();
+        pianoRoll.repaint();
+        rulerHeader.revalidate();
+        rulerHeader.repaint();
+        statusLabel.setText("Importate " + tokens.size() + " sillabe da " + inFile.getName()
+                + " (clicca 'Salva nel MIDI' per applicare).");
+    }
+
+    private List<Long> computeImportedTicks(int count, boolean mapToNotes) {
+        List<Long> out = new ArrayList<Long>(count);
+        List<Long> noteOnsets = new ArrayList<Long>();
+        for (int i = 0; i < activeNotes.size(); i++) {
+            long st = activeNotes.get(i).startTick;
+            if (noteOnsets.isEmpty() || noteOnsets.get(noteOnsets.size() - 1).longValue() != st) {
+                noteOnsets.add(Long.valueOf(st));
+            }
+        }
+        long step = Math.max(1L, timingInfo.ppqn);
+        long lastTick = 0L;
+        for (int i = 0; i < count; i++) {
+            long t;
+            if (mapToNotes) {
+                if (i < noteOnsets.size()) {
+                    t = noteOnsets.get(i).longValue();
+                } else {
+                    t = (i == 0) ? 0L : (lastTick + step);
+                }
+            } else {
+                if (i < syllables.size()) {
+                    t = syllables.get(i).tick;
+                } else if (i < noteOnsets.size() && noteOnsets.get(i).longValue() >= lastTick) {
+                    t = noteOnsets.get(i).longValue();
+                } else {
+                    t = (i == 0) ? 0L : (lastTick + step);
+                }
+            }
+            out.add(Long.valueOf(t));
+            lastTick = t;
+        }
+        return out;
+    }
+
+    private static String decodeTextFile(byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return "";
+        }
+        try {
+            java.nio.charset.CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            String s = dec.decode(java.nio.ByteBuffer.wrap(raw)).toString();
+            return s.startsWith("\uFEFF") ? s.substring(1) : s;
+        } catch (Exception ex) {
+            Charset cp1252 = Charset.isSupported("windows-1252")
+                    ? Charset.forName("windows-1252") : StandardCharsets.ISO_8859_1;
+            return new String(raw, cp1252);
+        }
+    }
+
+    public static boolean isKaraokeMetadata(MidiFixer.PreviewEvent ev) {
+        if (ev == null || ev.metaType != MidiFixer.META_TEXT || ev.payload == null || ev.payload.length < 2) {
+            return false;
+        }
+        String text = MidiFixer.renderEventPayload(ev.payload, false).trim();
+        return text.length() >= 2 && text.charAt(0) == '@' && Character.isLetter(text.charAt(1));
+    }
+
+    public static String formatLyricsForExport(List<String> syllableTexts, boolean withPipeSeparator) {
+        if (syllableTexts == null || syllableTexts.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean atLineStart = true;
+        boolean emittedPipe = false;
+        for (int i = 0; i < syllableTexts.size(); i++) {
+            String t = syllableTexts.get(i);
+            if (t == null || t.isEmpty()) {
+                continue;
+            }
+            String norm = t.replace("\r\n", "\n").replace('\r', '\n');
+            if (!withPipeSeparator) {
+                sb.append(norm);
+                continue;
+            }
+            String safe = norm.replace("\\", "\\\\").replace("|", "\\|");
+            if (safe.startsWith("\n")) {
+                sb.append(safe);
+                atLineStart = safe.endsWith("\n");
+            } else {
+                if (!atLineStart) {
+                    sb.append('|');
+                    emittedPipe = true;
+                }
+                sb.append(safe);
+                atLineStart = safe.endsWith("\n");
+            }
+        }
+        if (withPipeSeparator && !emittedPipe && sb.length() > 0) {
+            sb.append('|');
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasUnescapedPipe(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char next = s.charAt(i + 1);
+                if (next == '\\' || next == '|') {
+                    i++;
+                }
+            } else if (c == '|') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> splitUnescapedPipes(String line) {
+        List<String> parts = new ArrayList<String>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\' && i + 1 < line.length()) {
+                char next = line.charAt(i + 1);
+                if (next == '|' || next == '\\') {
+                    cur.append(next);
+                    i++;
+                } else {
+                    cur.append(c);
+                }
+            } else if (c == '|') {
+                if (cur.length() > 0) {
+                    parts.add(cur.toString());
+                    cur.setLength(0);
+                }
+            } else {
+                cur.append(c);
+            }
+        }
+        if (cur.length() > 0) {
+            parts.add(cur.toString());
+        }
+        return parts;
+    }
+
+    public static List<String> parseImportedLyrics(String rawText) {
+        List<String> tokens = new ArrayList<String>();
+        if (rawText == null || rawText.isEmpty()) {
+            return tokens;
+        }
+        String norm = rawText.replace("\r\n", "\n").replace('\r', '\n');
+        boolean usePipe = hasUnescapedPipe(norm);
+        String[] lines = norm.split("\n", -1);
+        boolean firstLine = true;
+        for (int li = 0; li < lines.length; li++) {
+            String line = lines[li];
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            List<String> lineTokens = new ArrayList<String>();
+            if (usePipe) {
+                lineTokens.addAll(splitUnescapedPipes(line));
+            } else {
+                int len = line.length();
+                int p = 0;
+                while (p < len && Character.isWhitespace(line.charAt(p))) {
+                    p++;
+                }
+                while (p < len) {
+                    int start = p;
+                    while (p < len && !Character.isWhitespace(line.charAt(p))) {
+                        p++;
+                    }
+                    int wsStart = p;
+                    while (p < len && Character.isWhitespace(line.charAt(p))) {
+                        p++;
+                    }
+                    // Keep single trailing space between words on the same line
+                    String word = line.substring(start, wsStart) + (p < len ? " " : "");
+                    lineTokens.add(word);
+                }
+            }
+            if (lineTokens.isEmpty()) {
+                continue;
+            }
+            if (!firstLine) {
+                lineTokens.set(0, "\n" + lineTokens.get(0));
+            }
+            tokens.addAll(lineTokens);
+            firstLine = false;
+        }
+        return tokens;
+    }
+
+    private byte[] buildUpdatedMidiBytes(boolean showEncodingError) {
+        if (lyricsReplaced) {
+            List<MidiFixer.SyllableSpec> specs = new ArrayList<MidiFixer.SyllableSpec>(syllables.size());
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow r = syllables.get(i);
+                try {
+                    byte[] pay = MidiFixer.encodeEditedText(r.displayText);
+                    specs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, MidiFixer.META_LYRIC, pay));
+                } catch (IllegalArgumentException ex) {
+                    if (showEncodingError) {
+                        JOptionPane.showMessageDialog(this,
+                                "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                    }
+                    return null;
+                }
+            }
+            return MidiFixer.replaceSyllables(baseMidiBytes, originalEventKeys, defaultLyricTrackIndex, specs);
         }
         List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
         for (int i = 0; i < syllables.size(); i++) {
@@ -612,21 +1043,46 @@ public class SyllableNoteEditorDialog extends JDialog {
                     try {
                         newPay = MidiFixer.encodeEditedText(r.displayText);
                     } catch (IllegalArgumentException ex) {
-                        JOptionPane.showMessageDialog(this,
-                                "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
-                                "Errore codifica", JOptionPane.ERROR_MESSAGE);
-                        return;
+                        if (showEncodingError) {
+                            JOptionPane.showMessageDialog(this,
+                                    "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                    "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                        }
+                        return null;
                     }
                 }
                 moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
             }
         }
         if (moves.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Nessuna modifica da salvare.", "Info",
-                    JOptionPane.INFORMATION_MESSAGE);
+            return baseMidiBytes;
+        }
+        return MidiFixer.applySyllableRetiming(baseMidiBytes, moves);
+    }
+
+    private void saveChanges() {
+        if (!stopActiveCellEdit()) {
             return;
         }
-        byte[] updated = MidiFixer.applySyllableRetiming(baseMidiBytes, moves);
+        if (!lyricsReplaced) {
+            boolean anyChange = false;
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow r = syllables.get(i);
+                if (r.tick != r.originalTick || r.textEdited) {
+                    anyChange = true;
+                    break;
+                }
+            }
+            if (!anyChange) {
+                JOptionPane.showMessageDialog(this, "Nessuna modifica da salvare.", "Info",
+                        JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+        }
+        byte[] updated = buildUpdatedMidiBytes(true);
+        if (updated == null) {
+            return;
+        }
         if (saveCallback != null && saveCallback.onSave(updated)) {
             dirty = false;
             stopPlayback();
@@ -651,16 +1107,10 @@ public class SyllableNoteEditorDialog extends JDialog {
     private void startPlayback() {
         stopPlayback();
         try {
-            // Build current preview MIDI bytes with pending moves so playback reflects edits!
-            List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
-            for (int i = 0; i < syllables.size(); i++) {
-                SyllableRow r = syllables.get(i);
-                if (r.tick != r.originalTick) {
-                    moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, null));
-                }
+            byte[] playBytes = buildUpdatedMidiBytes(false);
+            if (playBytes == null) {
+                playBytes = baseMidiBytes;
             }
-            byte[] playBytes = moves.isEmpty() ? baseMidiBytes
-                    : MidiFixer.applySyllableRetiming(baseMidiBytes, moves);
 
             Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(playBytes));
             sequencer = MidiSystem.getSequencer();
