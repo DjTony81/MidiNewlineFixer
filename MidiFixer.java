@@ -1270,7 +1270,7 @@ public final class MidiFixer {
     private static final Charset MIDI_TEXT_CHARSET = resolveMidiCharset();
 
     private static final Pattern ALL_RIGHTS_RESERVED_LINE = Pattern.compile(
-            "(?i)^[^a-z0-9]*all\\s+rights?\\s+reserved[^a-z0-9]*$");
+            "(?iu)^[^\\p{L}\\p{N}]*all\\s+rights?\\s+reserved[^\\p{L}\\p{N}]*$");
 
     private static void stripLeadingAllRightsReservedLine(List<TrackEvent> events, String trackName,
                                                           boolean textChannelIsChords, TrackResult tr) {
@@ -1282,7 +1282,24 @@ public final class MidiFixer {
 
         for (int i = 0; i < events.size(); i++) {
             TrackEvent ev = events.get(i);
-            if (ev.removed || !ev.isTargetMeta || ev.payload == null || ev.payload.length == 0) {
+            if (ev.removed) {
+                continue;
+            }
+            if (!ev.isTargetMeta) {
+                if (!started && (ev.metaType == META_LYRIC || ev.metaType == META_TEXT)
+                        && ev.hasNonNewlineMetaPayload && ev.rawBody != null && ev.rawBody.length > 2) {
+                    Vlq len = readVlq(ev.rawBody, 2, ev.rawBody.length);
+                    if (len != null && len.nextPos + len.value <= ev.rawBody.length) {
+                        byte[] nonTargetPayload = Arrays.copyOfRange(
+                                ev.rawBody, len.nextPos, len.nextPos + (int) len.value);
+                        if (!isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (ev.payload == null || ev.payload.length == 0) {
                 continue;
             }
             if (isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {

@@ -844,6 +844,25 @@ public class MidiFixerTest {
         ));
         MidiFixer.PreviewData secondPrev = MidiFixer.buildPreview(secondLineSmf, new MidiFixer.Options());
         assertEquals("Titolo\nAll rights reserved", secondPrev.afterText, "non-first line kept");
+
+        // 4. Accented letters around notice -> must NOT be stripped
+        byte[] accentedSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "\u00c8 All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData accentedPrev = MidiFixer.buildPreview(accentedSmf, new MidiFixer.Options());
+        assertEquals("\u00c8 All rights reserved\nRiga 2", accentedPrev.afterText, "accented line kept");
+
+        // 5. Earlier line in disabled Text channel prevents stripping later Lyric notice
+        byte[] disabledEarlierSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "Titolo iniziale\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options lyricOnly = new MidiFixer.Options();
+        lyricOnly.fixText = false;
+        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledEarlierSmf, lyricOnly);
+        assertEquals(0, disabledRes.lyricFixes, "later lyric notice kept when disabled text precedes it");
         passed++;
     }
 
