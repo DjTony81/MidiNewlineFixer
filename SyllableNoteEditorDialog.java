@@ -597,6 +597,12 @@ public class SyllableNoteEditorDialog extends JDialog {
     }
 
     private void saveChanges() {
+        if (syllableTable.isEditing()) {
+            javax.swing.table.TableCellEditor editor = syllableTable.getCellEditor();
+            if (editor != null && !editor.stopCellEditing()) {
+                return;
+            }
+        }
         List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
         for (int i = 0; i < syllables.size(); i++) {
             SyllableRow r = syllables.get(i);
@@ -886,12 +892,32 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
 
         private int hitTestSyllable(Point p) {
-            if (p.y >= LYRIC_LANE_HEIGHT) {
+            if (p.y < 0 || p.y >= LYRIC_LANE_HEIGHT) {
                 return -1;
             }
+            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.PLAIN, 11f));
+            // 1. Exact pill hit in reverse paint order (topmost pill wins, respecting row parity)
+            for (int i = syllables.size() - 1; i >= 0; i--) {
+                SyllableRow r = syllables.get(i);
+                int x = tickToX(r.tick);
+                int py = (i % 2 == 0) ? 5 : 24;
+                String label = cleanSingleLine(r.displayText);
+                if (label.isEmpty()) {
+                    label = "\u00b7";
+                }
+                int pw = Math.max(20, fm.stringWidth(label) + 10);
+                if (p.x >= x && p.x <= x + pw && p.y >= py && p.y <= py + 17) {
+                    return i;
+                }
+            }
+            // 2. Fallback: nearest syllable on the clicked row within 28px
+            int clickedRow = (p.y < 23) ? 0 : 1;
             int bestIdx = -1;
             int bestDist = 28;
             for (int i = 0; i < syllables.size(); i++) {
+                if ((i % 2) != clickedRow) {
+                    continue;
+                }
                 int sx = tickToX(syllables.get(i).tick);
                 int d = Math.abs(p.x - sx);
                 if (d < bestDist) {
