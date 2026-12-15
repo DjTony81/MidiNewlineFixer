@@ -707,6 +707,17 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (!outFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
             outFile = new File(outFile.getParentFile(), outFile.getName() + ".txt");
         }
+        if (outFile.exists()) {
+            int overwrite = JOptionPane.showConfirmDialog(
+                    this,
+                    "Il file \"" + outFile.getName() + "\" esiste gia'. Vuoi sovrascriverlo?",
+                    "Conferma sovrascrittura",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (overwrite != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
         lastTextDir = outFile.getParentFile();
 
         List<String> texts = new ArrayList<String>(syllables.size());
