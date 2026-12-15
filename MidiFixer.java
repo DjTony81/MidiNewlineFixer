@@ -1390,6 +1390,25 @@ public final class MidiFixer {
         return s;
     }
 
+    private static boolean isExplicitlyMarkedChord(byte[] payload) {
+        if (payload == null || payload.length < 2) {
+            return false;
+        }
+        String raw = new String(payload, MIDI_TEXT_CHARSET)
+                .replace("\r", "").replace("\n", "").replace("\0", "").trim();
+        if (raw.length() < 2) {
+            return false;
+        }
+        if (raw.startsWith("[") && raw.endsWith("]") && raw.length() >= 3) {
+            return isChordSequence(raw.substring(1, raw.length() - 1).trim(), true);
+        }
+        char c0 = raw.charAt(0);
+        if (c0 == '%' || c0 == '^' || c0 == '~' || c0 == '\u00a7') {
+            return isChordSequence(raw.substring(1).trim(), true);
+        }
+        return false;
+    }
+
     private static byte[] convertMetaLyricsToSoftKaraoke(byte[] trackBytes) {
         boolean hasKarHeader = false;
         {
@@ -1493,64 +1512,83 @@ public final class MidiFixer {
                 int nextPos = payloadStart + (int) lenRes.value;
                 if (metaType == META_TEXT) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
-                    if (!isSoftKaraokeMetadata(metaType, pay) && !isChordEvent(null, metaType, pay, false)) {
+                    if (!isSoftKaraokeMetadata(metaType, pay) && !isExplicitlyMarkedChord(pay)) {
                         boolean hasVis = hasVisibleText(pay);
-                        boolean startsNl = pay.length > 0 && isNewline(pay[0]);
-                        boolean endsNl = pay.length > 0 && isNewline(pay[pay.length - 1]);
-                        if (!hasVis) {
-                            if (startsNl || endsNl) {
-                                pendingBreak = true;
+                        boolean hasNl = false;
+                        for (int k = 0; k < pay.length; k++) {
+                            if (isNewline(pay[k])) {
+                                hasNl = true;
+                                break;
                             }
-                            pendingDelta = curDelta;
+                        }
+                        if (!hasVis) {
+                            if (hasNl) {
+                                pendingBreak = true;
+                                pendingDelta = curDelta;
+                                pos = nextPos;
+                                continue;
+                            }
+                            // Preserve space-only lyric events so separate words don't run together
+                            writeVlq(out, curDelta);
+                            out.write(trackBytes, pos, nextPos - pos);
+                            emittedRunningStatus = 0;
+                            pendingDelta = 0;
                             pos = nextPos;
                             continue;
                         }
-                        ByteArrayOutputStream np = new ByteArrayOutputStream(pay.length + 2);
-                        boolean doBreak = (pendingBreak || startsNl) && seenFirstLyric;
-                        if (!seenFirstLyric) {
-                            np.write('\\');
-                            seenFirstLyric = true;
-                            lineInParagraph = 1;
-                        } else if (doBreak) {
-                            if (lineInParagraph >= 4) {
-                                np.write('\\');
-                                lineInParagraph = 1;
-                            } else {
-                                np.write('/');
-                                lineInParagraph++;
-                            }
+                        boolean startsNl = isNewline(pay[0]);
+                        boolean endsNl = isNewline(pay[pay.length - 1]);
+                        int firstNonNl = 0;
+                        while (firstNonNl < pay.length && isNewline(pay[firstNonNl])) {
+                            firstNonNl++;
                         }
-                        pendingBreak = false;
                         int lastNonNl = pay.length - 1;
-                        while (lastNonNl >= 0 && isNewline(pay[lastNonNl])) {
+                        while (lastNonNl >= firstNonNl && isNewline(pay[lastNonNl])) {
                             lastNonNl--;
                         }
-                        for (int k = 0; k <= lastNonNl; k++) {
-                            byte pb = pay[k];
-                            if (isNewline(pb)) {
-                                if (k > 0) {
-                                    if (lineInParagraph >= 4) {
+                        // Split internal newlines into separate FF 01 events so each line starts with '/' or '\'
+                        long evDelta = curDelta;
+                        boolean breakBeforeSeg = pendingBreak || startsNl;
+                        pendingBreak = false;
+                        int segStart = firstNonNl;
+                        for (int k = firstNonNl; k <= lastNonNl + 1; k++) {
+                            boolean atEnd = (k > lastNonNl);
+                            boolean atNl = !atEnd && isNewline(pay[k]);
+                            if (atNl || atEnd) {
+                                if (k > segStart) {
+                                    ByteArrayOutputStream np = new ByteArrayOutputStream((k - segStart) + 2);
+                                    if (!seenFirstLyric) {
                                         np.write('\\');
+                                        seenFirstLyric = true;
                                         lineInParagraph = 1;
-                                    } else {
-                                        np.write('/');
-                                        lineInParagraph++;
+                                    } else if (breakBeforeSeg) {
+                                        if (lineInParagraph >= 4) {
+                                            np.write('\\');
+                                            lineInParagraph = 1;
+                                        } else {
+                                            np.write('/');
+                                            lineInParagraph++;
+                                        }
                                     }
+                                    np.write(pay, segStart, k - segStart);
+                                    byte[] outPay = np.toByteArray();
+                                    writeVlq(out, evDelta);
+                                    out.write(0xFF);
+                                    out.write(META_TEXT);
+                                    writeVlq(out, outPay.length);
+                                    out.write(outPay, 0, outPay.length);
+                                    evDelta = 0;
+                                    emittedRunningStatus = 0;
                                 }
-                            } else {
-                                np.write(pb);
+                                if (atNl) {
+                                    breakBeforeSeg = true;
+                                }
+                                segStart = k + 1;
                             }
                         }
                         if (endsNl) {
                             pendingBreak = true;
                         }
-                        byte[] outPay = np.toByteArray();
-                        writeVlq(out, curDelta);
-                        out.write(0xFF);
-                        out.write(META_TEXT);
-                        writeVlq(out, outPay.length);
-                        out.write(outPay, 0, outPay.length);
-                        emittedRunningStatus = 0;
                         pendingDelta = 0;
                         pos = nextPos;
                         continue;
