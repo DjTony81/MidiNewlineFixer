@@ -4,7 +4,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 
 ## Cosa fa
 
-- Trasforma automaticamente ogni `0A` (LF) in `0D` (CR), riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D`, elimina di default eventuali a capo `0D`/`0A` iniziali e la prima riga `"All right(s) reserved"` (se presente, anche divisa su più sillabe), e converte automaticamente i MIDI Formato 1 in Formato 0.
+- Trasforma automaticamente ogni `0A` (LF) in `0D` (CR), riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D`, elimina di default eventuali a capo `0D`/`0A` iniziali e le righe `All right(s) reserved` (con o senza virgolette, su qualsiasi riga, anche divise su più sillabe), e converte automaticamente i MIDI Formato 1 in Formato 0.
 - Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
 - Lascia intatti il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
 - Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
