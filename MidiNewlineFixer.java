@@ -573,6 +573,7 @@ public class MidiNewlineFixer extends JFrame {
             private int processedFiles = 0;
             private int affectedFiles = 0;
             private int totalFixes = 0;
+            private int wordBoxQFiles = 0;
             private int errorFiles = 0;
             private String fatalError = null;
 
@@ -616,6 +617,9 @@ public class MidiNewlineFixer extends JFrame {
                             continue;
                         }
                         MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                        if (res.validMidi && res.wordBoxQuestionMarks) {
+                            wordBoxQFiles++;
+                        }
                         if (!res.validMidi) {
                             errorFiles++;
                             publish(new RowResult(entry, displayPath, "Errore", 0, res.error));
@@ -625,6 +629,10 @@ public class MidiNewlineFixer extends JFrame {
                             String status = dryRun ? "Da correggere" : "Corretto";
                             publish(new RowResult(entry, displayPath, status, res.totalFixes(),
                                     CommandLine.formatDetails(res)));
+                        } else if (res.wordBoxQuestionMarks) {
+                            publish(new RowResult(entry, displayPath, "WORDBOX (?)", 0,
+                                    "WORDBOX mascherato con '?' (usa 'Incastra testo WORDBOX...')"
+                                            + (res.riffMidi ? " [RIFF-MIDI]" : "")));
                         } else {
                             publish(new RowResult(entry, displayPath, "OK", 0,
                                     res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
@@ -674,6 +682,7 @@ public class MidiNewlineFixer extends JFrame {
                 statusLabel.setText(state + " — Totale: " + processedFiles + "/" + totalFiles
                         + " | " + affectedLabel + ": " + affectedFiles
                         + " | Correzioni: " + totalFixes
+                        + (wordBoxQFiles > 0 ? " | WORDBOX (?): " + wordBoxQFiles : "")
                         + " | Errori: " + errorFiles);
                 if (resultsTable.getRowCount() > 0) {
                     if (resultsTable.getSelectedRow() < 0) {
@@ -830,6 +839,7 @@ public class MidiNewlineFixer extends JFrame {
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {
         private static final Color COLOR_FIXED = new Color(0, 128, 0);
         private static final Color COLOR_PENDING = new Color(180, 95, 0);
+        private static final Color COLOR_WORDBOX_Q = new Color(140, 0, 180);
         private static final Color COLOR_ERROR = new Color(190, 0, 0);
         private static final Color COLOR_OK = new Color(90, 90, 90);
 
@@ -843,6 +853,8 @@ public class MidiNewlineFixer extends JFrame {
                     c.setForeground(COLOR_FIXED);
                 } else if ("Da correggere".equals(s)) {
                     c.setForeground(COLOR_PENDING);
+                } else if ("WORDBOX (?)".equals(s)) {
+                    c.setForeground(COLOR_WORDBOX_Q);
                 } else if ("Errore".equals(s)) {
                     c.setForeground(COLOR_ERROR);
                 } else {

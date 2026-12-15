@@ -316,6 +316,7 @@ public final class CommandLine {
         int total = files.size();
         int affected = 0;
         int totalFixes = 0;
+        int wordBoxQ = 0;
         int errors = 0;
         Set<Path> usedOutputs = new HashSet<Path>();
 
@@ -355,6 +356,9 @@ public final class CommandLine {
                     continue;
                 }
                 res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                if (res.validMidi && res.wordBoxQuestionMarks) {
+                    wordBoxQ++;
+                }
                 if (!res.validMidi) {
                     errors++;
                     System.err.println("[ERRORE] " + entry.inputFile + " -> " + res.error);
@@ -363,6 +367,9 @@ public final class CommandLine {
                     totalFixes += res.totalFixes();
                     String tag = options.dryRun ? "[DA CORREGGERE]" : "[CORRETTO]";
                     System.out.println(tag + " " + entry.inputFile + " -> " + formatDetails(res));
+                } else if (res.wordBoxQuestionMarks) {
+                    System.out.println("[WORDBOX (?)] " + entry.inputFile
+                            + " -> WORDBOX mascherato con '?' (usa -fit-wordbox <file.txt>)");
                 } else if (!quiet) {
                     System.out.println("[OK] " + entry.inputFile + " -> nessun doppio a capo");
                 }
@@ -374,7 +381,9 @@ public final class CommandLine {
 
         String verb = options.dryRun ? "Da correggere" : "Corretti";
         System.out.println("Riepilogo: " + total + " file analizzati, " + affected + " " + verb.toLowerCase(Locale.ROOT)
-                + ", " + totalFixes + " correzioni totali, " + errors + " errori.");
+                + ", " + totalFixes + " correzioni totali"
+                + (wordBoxQ > 0 ? ", " + wordBoxQ + " WORDBOX (?)" : "")
+                + ", " + errors + " errori.");
         return errors > 0 ? 1 : 0;
     }
 
@@ -397,6 +406,12 @@ public final class CommandLine {
                 sb.append(", ");
             }
             sb.append("Formato 0");
+        }
+        if (res.wordBoxQuestionMarks) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append("WORDBOX (?)");
         }
         if (res.riffMidi) {
             sb.append(" [RIFF-MIDI]");

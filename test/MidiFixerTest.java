@@ -1348,6 +1348,20 @@ public class MidiFixerTest {
         ));
 
         assertTrue(MidiFixer.hasQuestionMarkWordBox(maskedSmf), "detects ? WORDBOX");
+        MidiFixer.Result maskedRes = MidiFixer.fixBytes(maskedSmf, new MidiFixer.Options());
+        assertTrue(maskedRes.validMidi && maskedRes.wordBoxQuestionMarks, "Result flags wordBoxQuestionMarks");
+        assertTrue(CommandLine.formatDetails(maskedRes).contains("WORDBOX (?)"), "formatDetails flags WORDBOX (?)");
+
+        // Normal WORDBOX lyrics with '?' punctuation must NOT be flagged as masked
+        byte[] punctSmf = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Dove sei?\n"),
+                wordBoxSysEx(20, 0x05, "Dove sei ?\n"),
+                wordBoxSysEx(40, 0x06, "Che??\n"),
+                endOfTrack(10)
+        ));
+        assertTrue(!MidiFixer.hasQuestionMarkWordBox(punctSmf), "punctuation '?' not flagged as masked WORDBOX");
+        MidiFixer.Result punctRes = MidiFixer.fixBytes(punctSmf, new MidiFixer.Options());
+        assertTrue(punctRes.validMidi && !punctRes.wordBoxQuestionMarks, "Result does not flag punctuation '?'");
 
         String userLyrics = "Tutta vita cu tte\nl' amore e' vero\n";
         MidiFixer.WordBoxFitResult fit = MidiFixer.fitTextIntoWordBox(
@@ -1357,6 +1371,10 @@ public class MidiFixerTest {
         assertTrue(fit.matchedSlots >= 7, "all 7 lyric slots matched (got " + fit.matchedSlots + ")");
         assertTrue(fit.previewText.contains("Tutta vita cu tte"), "line 1 fitted");
         assertTrue(fit.previewText.contains("l'amore"), "2:1 merged word fitted");
+        int veroInputPos = userLyrics.indexOf("vero");
+        int veroPreviewPos = fit.findPreviewOffsetForInputOffset(veroInputPos);
+        assertEquals(fit.previewText.indexOf("vero"), veroPreviewPos,
+                "findPreviewOffsetForInputOffset maps edited word to preview offset");
 
         // Resulting MIDI must be valid SMF with notes intact and now detected as valid WORDBOX
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(fit.outputBytes));

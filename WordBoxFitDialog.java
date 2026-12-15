@@ -4,6 +4,8 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Insets;
+import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
@@ -24,10 +26,17 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
+import javax.swing.JTextPane;
+import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.SimpleAttributeSet;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 
 /**
  * Dialog per incastrare un testo caricato (.txt o incollato) nelle parole '?'
@@ -47,14 +56,26 @@ public class WordBoxFitDialog extends JDialog {
     private final JButton btnRefit = new JButton("Ricalcola incastro");
     private final JLabel statsLabel = new JLabel("Carica un file .txt o incolla il testo a sinistra per vedere l'incastro.");
 
+    private static final SimpleAttributeSet STYLE_NORMAL = new SimpleAttributeSet();
+    private static final SimpleAttributeSet STYLE_QUESTION_MARK = new SimpleAttributeSet();
+    static {
+        StyleConstants.setForeground(STYLE_NORMAL, new Color(25, 25, 25));
+        StyleConstants.setBold(STYLE_NORMAL, false);
+        StyleConstants.setForeground(STYLE_QUESTION_MARK, new Color(180, 0, 0));
+        StyleConstants.setBackground(STYLE_QUESTION_MARK, new Color(255, 235, 130));
+        StyleConstants.setBold(STYLE_QUESTION_MARK, true);
+    }
+
     private final JTextArea inputArea = new JTextArea();
-    private final JTextArea previewArea = new JTextArea();
+    private final JTextPane previewArea = new JTextPane();
+    private JScrollPane rightScroll;
     private final JButton btnSave = new JButton("Salva nel MIDI");
     private final JButton btnClose = new JButton("Chiudi");
 
     private final Timer recomputeTimer;
     private MidiFixer.WordBoxFitResult lastResult;
     private File lastDirectory;
+    private int lastEditOffset = -1;
 
     public WordBoxFitDialog(Window owner, String fileName, byte[] midiBytes, SaveCallback saveCallback) {
         super(owner, "Incastra testo su WORDBOX (?) - " + fileName, ModalityType.APPLICATION_MODAL);
@@ -107,7 +128,7 @@ public class WordBoxFitDialog extends JDialog {
 
         JScrollPane leftScroll = new JScrollPane(inputArea);
         leftScroll.setBorder(BorderFactory.createTitledBorder("Testo canzone (.txt o incolla qui)"));
-        JScrollPane rightScroll = new JScrollPane(previewArea);
+        rightScroll = new JScrollPane(previewArea);
         rightScroll.setBorder(BorderFactory.createTitledBorder("Anteprima WORDBOX incastrato"));
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftScroll, rightScroll);
@@ -133,16 +154,19 @@ public class WordBoxFitDialog extends JDialog {
         inputArea.getDocument().addDocumentListener(new DocumentListener() {
             @Override
             public void insertUpdate(DocumentEvent e) {
+                lastEditOffset = e.getOffset() + e.getLength();
                 recomputeTimer.restart();
             }
 
             @Override
             public void removeUpdate(DocumentEvent e) {
+                lastEditOffset = e.getOffset();
                 recomputeTimer.restart();
             }
 
             @Override
             public void changedUpdate(DocumentEvent e) {
+                lastEditOffset = e.getOffset();
                 recomputeTimer.restart();
             }
         });
@@ -176,6 +200,7 @@ public class WordBoxFitDialog extends JDialog {
             String text = decodeTextBytes(raw);
             inputArea.setText(text);
             inputArea.setCaretPosition(0);
+            lastEditOffset = 0;
             recomputeFit();
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this,
@@ -208,7 +233,7 @@ public class WordBoxFitDialog extends JDialog {
         String text = inputArea.getText();
         if (text == null || text.trim().isEmpty()) {
             lastResult = null;
-            previewArea.setText("");
+            setPreviewTextWithQuestionHighlight("", 0);
             btnSave.setEnabled(false);
             showInitialMaskPreview();
             return;
@@ -218,18 +243,70 @@ public class WordBoxFitDialog extends JDialog {
         MidiFixer.WordBoxFitResult res = MidiFixer.fitTextIntoWordBox(originalMidiBytes, text, opts);
         lastResult = res;
         if (!res.ok) {
-            previewArea.setText("");
+            setPreviewTextWithQuestionHighlight("", 0);
             btnSave.setEnabled(false);
             statsLabel.setText("Errore: " + res.error);
             return;
         }
-        previewArea.setText(res.previewText);
-        previewArea.setCaretPosition(0);
+        int editPos = (lastEditOffset >= 0) ? lastEditOffset : inputArea.getCaretPosition();
+        int targetOffset = res.findPreviewOffsetForInputOffset(editPos);
+        setPreviewTextWithQuestionHighlight(res.previewText, targetOffset);
         btnSave.setEnabled(res.matchedSlots > 0);
         statsLabel.setText("Slot '?': " + res.totalSlots
                 + " | Incastrate: " + res.matchedSlots
                 + " (" + res.exactMatches + " esatte, " + res.nearMatches + " simili)"
                 + " | Rimaste '?': " + res.unmatchedSlots);
+    }
+
+    private void setPreviewTextWithQuestionHighlight(String text, int targetOffset) {
+        StyledDocument doc = previewArea.getStyledDocument();
+        try {
+            doc.remove(0, doc.getLength());
+            if (text != null && !text.isEmpty()) {
+                int n = text.length();
+                int i = 0;
+                while (i < n) {
+                    boolean isQ = text.charAt(i) == '?';
+                    int start = i;
+                    while (i < n && (text.charAt(i) == '?') == isQ) {
+                        i++;
+                    }
+                    doc.insertString(doc.getLength(), text.substring(start, i),
+                            isQ ? STYLE_QUESTION_MARK : STYLE_NORMAL);
+                }
+            }
+        } catch (BadLocationException ignored) {
+            previewArea.setText(text != null ? text : "");
+        }
+        int clamped = Math.max(0, Math.min(targetOffset, doc.getLength()));
+        previewArea.setCaretPosition(clamped);
+        SwingUtilities.invokeLater(() -> scrollPreviewToOffset(clamped));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void scrollPreviewToOffset(int offset) {
+        if (rightScroll == null) {
+            return;
+        }
+        int docLen = previewArea.getDocument().getLength();
+        int clamped = Math.max(0, Math.min(offset, docLen));
+        try {
+            Rectangle r = previewArea.modelToView(clamped);
+            if (r == null) {
+                return;
+            }
+            JViewport vp = rightScroll.getViewport();
+            int viewHeight = vp.getExtentSize().height;
+            int contentHeight = previewArea.getPreferredSize().height;
+            int targetY = Math.max(0, r.y - viewHeight / 3);
+            int maxY = Math.max(0, contentHeight - viewHeight);
+            if (targetY > maxY) {
+                targetY = maxY;
+            }
+            vp.setViewPosition(new Point(0, targetY));
+        } catch (BadLocationException ignored) {
+            // ignore out-of-range during rapid edits
+        }
     }
 
     private void saveFittedMidi() {
