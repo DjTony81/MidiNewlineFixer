@@ -425,18 +425,30 @@ public class TextPreviewPanel extends JPanel {
                 ? currentFile.getFileName().toString() : "";
         String chordNote = (!showChords && currentPreview.hiddenChordCount > 0)
                 ? " | Accordi nascosti: " + currentPreview.hiddenChordCount : "";
+        String srcNote = "";
+        if (currentPreview.detectedSource == MidiFixer.InputLyricSource.WORDBOX) {
+            srcNote = " | Sorgente: WORDBOX";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.LYRIC) {
+            srcNote = " | Sorgente: Lyrics (FF 05)";
+        } else if (currentPreview.detectedSource == MidiFixer.InputLyricSource.TEXT) {
+            srcNote = " | Sorgente: Text (FF 01)";
+        }
 
         String summary;
         if (currentPreview.eventCount == 0) {
-            summary = fileName + " — Nessun meta-evento testo/lyric con i filtri attuali";
+            if (currentPreview.wordBoxOnlyQuestionMarks) {
+                summary = fileName + " — WORDBOX ignorato (solo '?') — nessun altro testo karaoke trovato";
+            } else {
+                summary = fileName + " — Nessun testo karaoke con i filtri attuali";
+            }
             infoLabel.setForeground(new Color(80, 80, 80));
         } else if (currentPreview.fixResult.modified()) {
             summary = fileName + " — Correzioni: " + currentPreview.fixResult.totalFixes()
                     + " (" + CommandLine.formatDetails(currentPreview.fixResult) + ")"
-                    + " | Righe: " + bLines + " -> " + aLines + chordNote;
+                    + " | Righe: " + bLines + " -> " + aLines + srcNote + chordNote;
             infoLabel.setForeground(new Color(0, 115, 0));
         } else {
-            summary = fileName + " — Nessuna correzione necessaria | Righe: " + bLines + chordNote;
+            summary = fileName + " — Nessuna correzione necessaria | Righe: " + bLines + srcNote + chordNote;
             infoLabel.setForeground(new Color(80, 80, 80));
         }
         infoLabel.setText(summary);

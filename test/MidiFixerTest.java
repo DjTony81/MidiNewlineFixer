@@ -6,9 +6,11 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import javax.sound.midi.MetaMessage;
 import javax.sound.midi.MidiEvent;
+import javax.sound.midi.MidiMessage;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
 import javax.sound.midi.ShortMessage;
+import javax.sound.midi.SysexMessage;
 import javax.sound.midi.Track;
 
 /**
@@ -44,47 +46,52 @@ public class MidiFixerTest {
         testExtractMidiNotesAndSyllableRetiming();
         testAutoInsertNewlinesByLengthAndTimeGap();
         testImportExportLyricsAndReplaceSyllables();
+        testWordBoxPriorityAndOutputFormats();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
     private static void testIntraEventCrAndLf() throws Exception {
-        byte[] track = buildTrack(
+        byte[] lyricSmf = buildSmf(buildTrack(
                 metaEvent(0, 0x05, "Prima riga\r\nSeconda riga\n\rTerza".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        byte[] textSmf = buildSmf(buildTrack(
                 metaEvent(10, 0x01, "Testo\r\nA capo".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(0)
-        );
-        byte[] smf = buildSmf(track);
+        ));
 
         // Default target = 0D (CR)
         MidiFixer.Options optCr = new MidiFixer.Options();
-        MidiFixer.Result resCr = MidiFixer.fixBytes(smf, optCr);
+        MidiFixer.Result resCr = MidiFixer.fixBytes(lyricSmf, optCr);
         assertTrue(resCr.validMidi, "validMidi");
         assertEquals(2, resCr.lyricFixes, "lyricFixes CR");
-        assertEquals(1, resCr.textFixes, "textFixes CR");
         assertEquals(0, resCr.crossEventFixes, "crossEventFixes");
         assertTrue(resCr.modified(), "modified CR");
-
         Sequence seqCr = MidiSystem.getSequence(new ByteArrayInputStream(resCr.outputBytes));
-        Track tCr = seqCr.getTracks()[0];
-        assertEquals("Prima riga\rSeconda riga\rTerza", metaText(tCr.get(0)), "lyric CR");
-        assertEquals("Testo\rA capo", metaText(tCr.get(1)), "text CR");
+        assertEquals("Prima riga\rSeconda riga\rTerza", metaText(seqCr.getTracks()[0].get(0)), "lyric CR");
+
+        MidiFixer.Result resTextCr = MidiFixer.fixBytes(textSmf, optCr);
+        assertEquals(1, resTextCr.textFixes, "textFixes CR");
+        Sequence seqTextCr = MidiSystem.getSequence(new ByteArrayInputStream(resTextCr.outputBytes));
+        assertEquals("Testo\rA capo", metaText(seqTextCr.getTracks()[0].get(0)), "text CR");
 
         // Target = 0A (LF)
         MidiFixer.Options optLf = new MidiFixer.Options();
         optLf.targetByte = MidiFixer.LF;
-        MidiFixer.Result resLf = MidiFixer.fixBytes(smf, optLf);
+        MidiFixer.Result resLf = MidiFixer.fixBytes(lyricSmf, optLf);
         assertEquals(2, resLf.lyricFixes, "lyricFixes LF");
-        assertEquals(1, resLf.textFixes, "textFixes LF");
         Sequence seqLf = MidiSystem.getSequence(new ByteArrayInputStream(resLf.outputBytes));
-        Track tLf = seqLf.getTracks()[0];
-        assertEquals("Prima riga\nSeconda riga\nTerza", metaText(tLf.get(0)), "lyric LF");
-        assertEquals("Testo\nA capo", metaText(tLf.get(1)), "text LF");
+        assertEquals("Prima riga\nSeconda riga\nTerza", metaText(seqLf.getTracks()[0].get(0)), "lyric LF");
+
+        MidiFixer.Result resTextLf = MidiFixer.fixBytes(textSmf, optLf);
+        assertEquals(1, resTextLf.textFixes, "textFixes LF");
+        Sequence seqTextLf = MidiSystem.getSequence(new ByteArrayInputStream(resTextLf.outputBytes));
+        assertEquals("Testo\nA capo", metaText(seqTextLf.getTracks()[0].get(0)), "text LF");
 
         // Disable Text
         MidiFixer.Options optOnlyLyric = new MidiFixer.Options();
         optOnlyLyric.fixText = false;
-        MidiFixer.Result resOnlyLyric = MidiFixer.fixBytes(smf, optOnlyLyric);
-        assertEquals(2, resOnlyLyric.lyricFixes, "onlyLyric lyricFixes");
+        MidiFixer.Result resOnlyLyric = MidiFixer.fixBytes(textSmf, optOnlyLyric);
         assertEquals(0, resOnlyLyric.textFixes, "onlyLyric textFixes");
 
         passed++;
@@ -453,17 +460,15 @@ public class MidiFixerTest {
         assertEquals(0, MidiFixer.fixBytes(res.outputBytes, new MidiFixer.Options()).totalFixes(),
                 "idempotent second pass");
 
-        // Intervening Text event must prevent cross-event merging between surrounding Lyric events
+        // When both Lyric (FF 05) and non-chord Text (FF 01) exist, Lyric wins by priority and Text is removed
         byte[] interleaved = buildSmf(buildTrack(
                 metaEvent(0, 0x05, "Riga1\r".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(10, 0x01, "Riga2".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(10, 0x05, "\rRiga3".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(0)
         ));
-        MidiFixer.Result interRes = MidiFixer.fixBytes(interleaved, new MidiFixer.Options());
-        assertEquals(0, interRes.totalFixes(), "intervening Text breaks cross-event Lyric pairing");
         MidiFixer.PreviewData interPrev = MidiFixer.buildPreview(interleaved, new MidiFixer.Options());
-        assertEquals("Riga1\nRiga2\nRiga3", interPrev.afterText, "interleaved preview preserves line break");
+        assertEquals("Riga1\nRiga3", interPrev.afterText, "Lyric priority removes non-chord Text and collapses adjacent CRs");
         passed++;
     }
 
@@ -534,7 +539,7 @@ public class MidiFixerTest {
                 metaEvent(0, 0x05, "[Am7]".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(10, 0x01, "^F#m7/B".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(10, 0x05, "La ".getBytes(StandardCharsets.ISO_8859_1)),
-                metaEvent(10, 0x01, "E ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x05, "E ".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(10, 0x05, "vita".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(0)
         );
@@ -868,16 +873,14 @@ public class MidiFixerTest {
         MidiFixer.PreviewData accentedPrev = MidiFixer.buildPreview(accentedSmf, new MidiFixer.Options());
         assertEquals("\u00c8 All rights reserved\nRiga 2", accentedPrev.afterText, "accented line kept");
 
-        // 6. Notice prefixed by a disabled Text event without newline -> must NOT be stripped
-        byte[] disabledPrefixSmf = buildSmf(buildTrack(
+        // 6. When FF 01 and FF 05 coexist, FF 05 wins by priority: FF 01 is removed and "All rights reserved" is stripped
+        byte[] mixedNoticeSmf = buildSmf(buildTrack(
                 metaEvent(0, 0x01, "Copyright 2026 - ".getBytes(StandardCharsets.ISO_8859_1)),
                 metaEvent(5, 0x05, "All rights reserved\rRiga 2".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
         ));
-        MidiFixer.Options lyricOnly = new MidiFixer.Options();
-        lyricOnly.fixText = false;
-        MidiFixer.Result disabledRes = MidiFixer.fixBytes(disabledPrefixSmf, lyricOnly);
-        assertEquals(0, disabledRes.lyricFixes, "lyric suffix after disabled text prefix without newline not stripped");
+        MidiFixer.PreviewData mixedPrev = MidiFixer.buildPreview(mixedNoticeSmf, new MidiFixer.Options());
+        assertEquals("Riga 2", mixedPrev.afterText, "FF 01 removed by priority and All rights reserved stripped");
         passed++;
     }
 
@@ -1141,6 +1144,136 @@ public class MidiFixerTest {
     private static String metaText(MidiEvent ev) {
         MetaMessage mm = (MetaMessage) ev.getMessage();
         return new String(mm.getData(), StandardCharsets.ISO_8859_1);
+    }
+
+    private static void testWordBoxPriorityAndOutputFormats() throws Exception {
+        // 1. Valid WORDBOX + Lyrics + Text + Chord + Soft Karaoke metadata + Note:
+        //    AUTO must pick WORDBOX, remove Lyrics and non-chord Text, and preserve chords/metadata/notes.
+        byte[] allThree = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "[Am7]".getBytes(StandardCharsets.ISO_8859_1)),
+                wordBoxSysEx(0, 0x04, "WordBox riga 1\r\n"),
+                rawEvent(10, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x05, "Lyrics vecchi".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "Text vecchi".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(60, new byte[]{60, 0}), // running status Note Off across removed Meta events
+                wordBoxSysEx(60, 0x05, "WordBox riga 2\n"),
+                endOfTrack(10)
+        ));
+
+        MidiFixer.Options autoToLyric = new MidiFixer.Options();
+        autoToLyric.inputSource = MidiFixer.InputLyricSource.AUTO;
+        autoToLyric.outputFormat = MidiFixer.OutputLyricFormat.LYRIC;
+        MidiFixer.PreviewData prevWb = MidiFixer.buildPreview(allThree, autoToLyric);
+        assertEquals(MidiFixer.InputLyricSource.WORDBOX, prevWb.detectedSource, "AUTO detects WORDBOX");
+        assertTrue(!prevWb.wordBoxOnlyQuestionMarks, "valid WORDBOX is not question-marks-only");
+        assertTrue(prevWb.afterText.contains("WordBox riga 1") && prevWb.afterText.contains("WordBox riga 2"),
+                "WORDBOX lyrics converted");
+        assertTrue(!prevWb.afterText.contains("Lyrics vecchi") && !prevWb.afterText.contains("Text vecchi"),
+                "alternative formats removed");
+
+        MidiFixer.Result resWbToLyric = MidiFixer.fixBytes(allThree, autoToLyric);
+        assertTrue(resWbToLyric.validMidi && resWbToLyric.modified(), "WORDBOX->LYRIC modified valid SMF");
+        Sequence seqWb = MidiSystem.getSequence(new ByteArrayInputStream(resWbToLyric.outputBytes));
+        Track trWb = seqWb.getTracks()[0];
+        boolean foundMeta = false, foundChord = false, foundWbSysEx = false, foundOldLyric = false, foundOldText = false;
+        int noteCount = 0;
+        for (int i = 0; i < trWb.size(); i++) {
+            MidiMessage m = trWb.get(i).getMessage();
+            if (m instanceof MetaMessage) {
+                MetaMessage mm = (MetaMessage) m;
+                String s = new String(mm.getData(), StandardCharsets.ISO_8859_1);
+                if (mm.getType() == 0x01 && s.equals("@KMIDI KARAOKE FILE")) foundMeta = true;
+                if (mm.getType() == 0x01 && s.equals("[Am7]")) foundChord = true;
+                if (mm.getType() == 0x05 && s.contains("Lyrics vecchi")) foundOldLyric = true;
+                if (mm.getType() == 0x01 && s.contains("Text vecchi")) foundOldText = true;
+            } else if (m instanceof SysexMessage) {
+                byte[] d = ((SysexMessage) m).getData();
+                if (MidiFixer.isWordBoxLyricSysEx(d, 0, d.length)) foundWbSysEx = true;
+            } else if (m instanceof ShortMessage) {
+                int cmd = ((ShortMessage) m).getCommand();
+                if (cmd == ShortMessage.NOTE_ON || cmd == ShortMessage.NOTE_OFF) noteCount++;
+            }
+        }
+        assertTrue(foundMeta, "@K metadata preserved");
+        assertTrue(foundChord, "chord preserved");
+        assertTrue(!foundWbSysEx, "WORDBOX SysEx removed after conversion to LYRIC");
+        assertTrue(!foundOldLyric && !foundOldText, "old Lyric/Text removed");
+        assertEquals(2, noteCount, "note on/off preserved with running status");
+
+        // 2. WORDBOX containing only '?' + Lyrics + Text -> AUTO ignores WORDBOX and picks Lyrics
+        byte[] qMarkWbWithLyrics = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "????  ???\n"),
+                wordBoxSysEx(60, 0x05, "   ???   \n"),
+                metaEvent(0, 0x05, "Vero testo\r\nSeconda riga".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "Testo scartato".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.PreviewData prevQ = MidiFixer.buildPreview(qMarkWbWithLyrics, new MidiFixer.Options());
+        assertEquals(MidiFixer.InputLyricSource.LYRIC, prevQ.detectedSource, "?-only WORDBOX falls back to LYRIC");
+        assertTrue(prevQ.wordBoxOnlyQuestionMarks, "wordBoxOnlyQuestionMarks flag set");
+        assertEquals("Vero testo\nSeconda riga", prevQ.afterText, "Lyrics cleaned and Text dropped");
+
+        // 3. WORDBOX containing only '?' alone -> detectedSource == null, wordBoxOnlyQuestionMarks == true
+        byte[] qMarkOnly = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "?????\n"),
+                wordBoxSysEx(60, 0x05, "??  ??\r\n"),
+                endOfTrack(0)
+        ));
+        MidiFixer.PreviewData prevQOnly = MidiFixer.buildPreview(qMarkOnly, new MidiFixer.Options());
+        assertEquals(null, prevQOnly.detectedSource, "?-only WORDBOX alone has null source");
+        assertTrue(prevQOnly.wordBoxOnlyQuestionMarks, "?-only flag set");
+        assertTrue(!MidiFixer.fixBytes(qMarkOnly, new MidiFixer.Options()).modified(), "?-only file untouched");
+
+        // 4. Explicit inputSource = TEXT + outputFormat = WORDBOX -> converts Text to WORDBOX and drops Lyrics
+        MidiFixer.Options textToWb = new MidiFixer.Options();
+        textToWb.inputSource = MidiFixer.InputLyricSource.TEXT;
+        textToWb.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.Result resTextToWb = MidiFixer.fixBytes(allThree, textToWb);
+        assertTrue(resTextToWb.validMidi && resTextToWb.modified(), "TEXT->WORDBOX valid");
+        MidiFixer.PreviewData roundTripPrev = MidiFixer.buildPreview(resTextToWb.outputBytes, new MidiFixer.Options());
+        assertEquals(MidiFixer.InputLyricSource.WORDBOX, roundTripPrev.detectedSource, "output detected as WORDBOX");
+        assertTrue(roundTripPrev.afterText.contains("Text vecchi"), "selected TEXT converted to WORDBOX");
+        assertTrue(!roundTripPrev.afterText.contains("WordBox riga 1") && !roundTripPrev.afterText.contains("Lyrics vecchi"),
+                "other formats eliminated");
+
+        // 5. CLI -input-format and -output-format flags
+        Path tmpDir = Files.createTempDirectory("mnf-wb-cli-");
+        try {
+            Path inFile = tmpDir.resolve("mixed.mid");
+            Path outDir = tmpDir.resolve("out");
+            Files.write(inFile, allThree);
+            int rc = CommandLine.run(new String[]{
+                    "-input-format", "text",
+                    "-output-format", "lyric",
+                    "-out", outDir.toString(),
+                    inFile.toString()
+            });
+            assertEquals(0, rc, "CLI -input-format/-output-format exit code");
+            byte[] cliOut = Files.readAllBytes(outDir.resolve("mixed.mid"));
+            MidiFixer.PreviewData cliPrev = MidiFixer.buildPreview(cliOut, new MidiFixer.Options());
+            assertEquals(MidiFixer.InputLyricSource.LYRIC, cliPrev.detectedSource, "CLI output is LYRIC");
+            assertEquals("Text vecchi", cliPrev.afterText, "CLI converted TEXT to LYRIC");
+        } finally {
+            deleteTree(tmpDir);
+        }
+        passed++;
+    }
+
+    private static byte[] wordBoxSysEx(int delta, int cmd, String text) {
+        byte[] tb = text.getBytes(StandardCharsets.ISO_8859_1);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVlq(out, delta);
+        out.write(0xF0);
+        writeVlq(out, 5 + tb.length + 1);
+        out.write(0x00);
+        out.write(0x20);
+        out.write(0x24);
+        out.write(0x00);
+        out.write(cmd & 0xFF);
+        out.write(tb, 0, tb.length);
+        out.write(0xF7);
+        return out.toByteArray();
     }
 
     private static void writeVlq(ByteArrayOutputStream out, long value) {

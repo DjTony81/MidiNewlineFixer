@@ -7,6 +7,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 - Trasforma automaticamente ogni `0A` (LF) in `0D` (CR), riduce le sequenze di a capo doppi/multipli (`0D 0A`, `0A 0D`, `0D 0D`, `0A 0A`, ecc.) a un singolo `0D`, elimina di default eventuali a capo `0D`/`0A` iniziali e le righe `All right(s) reserved` (con o senza virgolette, su qualsiasi riga, anche divise su più sillabe), e converte automaticamente i MIDI Formato 1 in Formato 0.
 - Gestisce sia le coppie interne allo stesso meta-evento sia quelle divise a cavallo di due meta-eventi consecutivi dello stesso tipo.
 - Lascia intatti il timing (delta-time), il running status, tutti gli altri eventi MIDI e i chunk non-`MTrk` (es. `CASM`, `OTSc` negli style Yamaha, `INFO` nei RIFF-MIDI `.rmi`).
+- **Priorità e scelta formato karaoke (Input / Output)**: in modalità automatica dà priorità a **WORDBOX** (SysEx M-Live, ignorato automaticamente se contiene solo `?`) → **Lyrics (`FF 05`)** → **Text (`FF 01`)**; l'utente può scegliere sia il formato sorgente da elaborare sia il formato di output (`Mantieni sorgente`, `Lyrics (FF 05)`, `Text (FF 01)`, `WORDBOX`), eliminando gli altri formati karaoke presenti in favore di quello scelto (preservando accordi e metadati Soft Karaoke).
 - **Opzione a capo automatici**: per i file con testo privo di ritorni a capo, inserisce automaticamente `0D` in base alla lunghezza massima della riga (rispettando i confini di parola) e al margine di tempo (pausa in millisecondi) tra due sillabe/note usando la tempo map MIDI.
 - Aggiorna automaticamente le lunghezze dei chunk `MTrk` e `RIFF`/`RMID`/`data`.
 
@@ -27,6 +28,8 @@ Opzioni principali:
 - `-no-recursive`: non scendere nelle sottocartelle
 - `-no-lyric` / `-no-text`: disattiva `FF 05` o `FF 01`
 - `-no-cross-event`: non unire `0D`/`0A` divisi tra due eventi consecutivi
+- `-input-format <auto|wordbox|lyric|text>`: sorgente karaoke da elaborare (default: `auto` = WORDBOX valido → Lyrics → Text)
+- `-output-format <keep|lyric|text|wordbox>`: formato karaoke di output (default: `keep`; elimina le sorgenti alternative)
 - `-auto-newline` / `-max-chars <N>` / `-gap-ms <ms>`: inserisce automaticamente `0D` nei testi senza a capo in base a lunghezza riga (default `36`) e pausa tra sillabe/note in ms (default `1200`)
 - `-dry-run`: solo analisi senza scrivere su disco
 - `-backup`: crea copia `.bak` prima di sovrascrivere

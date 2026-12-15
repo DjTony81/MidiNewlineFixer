@@ -210,6 +210,42 @@ public final class CommandLine {
                     System.err.println("Errore: valore non valido per " + arg);
                     return 2;
                 }
+            } else if (arg.equals("-input-format") || arg.equals("--input-format")) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                String v = args[++i].trim().toLowerCase(Locale.ROOT);
+                if (v.equals("auto")) {
+                    options.inputSource = MidiFixer.InputLyricSource.AUTO;
+                } else if (v.equals("wordbox")) {
+                    options.inputSource = MidiFixer.InputLyricSource.WORDBOX;
+                } else if (v.equals("lyric") || v.equals("lyrics")) {
+                    options.inputSource = MidiFixer.InputLyricSource.LYRIC;
+                } else if (v.equals("text")) {
+                    options.inputSource = MidiFixer.InputLyricSource.TEXT;
+                } else {
+                    System.err.println("Errore: valore non valido per " + arg + " (atteso: auto, wordbox, lyric, text)");
+                    return 2;
+                }
+            } else if (arg.equals("-output-format") || arg.equals("--output-format")) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+                    System.err.println("Errore: manca il valore per " + arg);
+                    return 2;
+                }
+                String v = args[++i].trim().toLowerCase(Locale.ROOT);
+                if (v.equals("keep")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.KEEP;
+                } else if (v.equals("lyric") || v.equals("lyrics")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.LYRIC;
+                } else if (v.equals("text")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.TEXT;
+                } else if (v.equals("wordbox")) {
+                    options.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+                } else {
+                    System.err.println("Errore: valore non valido per " + arg + " (atteso: keep, lyric, text, wordbox)");
+                    return 2;
+                }
             } else if (arg.equals("-q") || arg.equals("--quiet")) {
                 quiet = true;
             } else if (arg.equals("-ext") || arg.equals("--ext")) {
@@ -237,8 +273,9 @@ public final class CommandLine {
             printHelp();
             return 2;
         }
-        if (!options.fixLyric && !options.fixText) {
-            System.err.println("Errore: almeno uno tra Lyric (FF 05) e Text (FF 01) deve essere attivo.");
+        if (!options.fixLyric && !options.fixText
+                && options.inputSource != MidiFixer.InputLyricSource.WORDBOX) {
+            System.err.println("Errore: almeno uno tra Lyric (FF 05) e Text (FF 01) deve essere attivo (oppure -input-format wordbox).");
             return 2;
         }
 
@@ -340,6 +377,8 @@ public final class CommandLine {
         System.out.println("  -auto-newline      Inserisce automaticamente 0D nei testi senza a capo");
         System.out.println("  -max-chars <N>     Lunghezza massima riga in caratteri (default: 36, attiva -auto-newline)");
         System.out.println("  -gap-ms <ms>       Pausa minima tra sillabe/note in ms (default: 1200, attiva -auto-newline)");
+        System.out.println("  -input-format <f>  Sorgente testo in input: auto (default: WORDBOX -> lyric -> text), wordbox, lyric, text");
+        System.out.println("  -output-format <f> Formato testo in output: keep (default), lyric, text, wordbox (elimina gli altri formati)");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
         System.out.println("  -out <cartella>    Salva i file corretti in una cartella di output");
