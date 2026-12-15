@@ -28,10 +28,12 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.UIManager;
@@ -56,6 +58,12 @@ public class MidiNewlineFixer extends JFrame {
     private final JCheckBox chkCrossEvent = new JCheckBox("Anche tra eventi consecutivi", true);
     private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
     private final JCheckBox chkBackup = new JCheckBox("Crea backup (.bak)", true);
+    private final JCheckBox chkAutoNewline = new JCheckBox("A capo automatici (testo senza a capo)", false);
+    private final JSpinner spnMaxChars = new JSpinner(new SpinnerNumberModel(36, 10, 120, 2));
+    private final JSpinner spnGapMs = new JSpinner(new SpinnerNumberModel(1200, 100, 10000, 100));
+    private int lastMaxChars = 36;
+    private int lastGapMs = 1200;
+    private boolean revertingSpinner = false;
 
     private final JButton btnBrowseFile = new JButton("File...");
     private final JButton btnBrowseDir = new JButton("Cartella...");
@@ -215,12 +223,24 @@ public class MidiNewlineFixer extends JFrame {
         chkRecursive.setToolTipText("Scansiona anche tutte le sottocartelle");
         chkBackup.setToolTipText("Crea una copia .bak del file originale prima di sovrascriverlo sul posto");
         extField.setToolTipText("Estensioni da includere nelle cartelle, separate da virgola (* = tutti i file)");
+        chkAutoNewline.setToolTipText("Inserisce automaticamente 0D quando una riga supera il limite caratteri o c'e' una pausa lunga tra due sillabe/note");
+        spnMaxChars.setToolTipText("Lunghezza massima della riga in caratteri prima di andare a capo (rispettando i confini di parola)");
+        spnGapMs.setToolTipText("Margine di tempo minimo in millisecondi tra due sillabe/note per inserire automaticamente un a capo");
+        spnMaxChars.setEnabled(false);
+        spnGapMs.setEnabled(false);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
         metaRow.add(chkLyric);
         metaRow.add(chkText);
         metaRow.add(chkCrossEvent);
+
+        JPanel autoNlRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        autoNlRow.add(chkAutoNewline);
+        autoNlRow.add(new JLabel("Max car.:"));
+        autoNlRow.add(spnMaxChars);
+        autoNlRow.add(new JLabel("Pausa (ms):"));
+        autoNlRow.add(spnGapMs);
 
         JPanel fileRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         fileRow.add(chkRecursive);
@@ -232,6 +252,8 @@ public class MidiNewlineFixer extends JFrame {
         c.gridx = 0; c.gridy = 0; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
         p.add(metaRow, c);
         c.gridy = 1;
+        p.add(autoNlRow, c);
+        c.gridy = 2;
         p.add(fileRow, c);
 
         return p;
@@ -312,6 +334,43 @@ public class MidiNewlineFixer extends JFrame {
         chkLyric.addActionListener(refreshPreviewListener);
         chkText.addActionListener(refreshPreviewListener);
         chkCrossEvent.addActionListener(refreshPreviewListener);
+        chkAutoNewline.addActionListener(e -> {
+            if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
+                chkAutoNewline.setSelected(!chkAutoNewline.isSelected());
+                return;
+            }
+            boolean on = chkAutoNewline.isSelected();
+            spnMaxChars.setEnabled(!busy && on);
+            spnGapMs.setEnabled(!busy && on);
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry, true);
+            }
+        });
+        javax.swing.event.ChangeListener spinnerRefreshListener = e -> {
+            if (revertingSpinner || busy) {
+                return;
+            }
+            if (previewedEntry != null && chkAutoNewline.isSelected()) {
+                if (!confirmDiscardPreviewEdits()) {
+                    revertingSpinner = true;
+                    try {
+                        spnMaxChars.setValue(lastMaxChars);
+                        spnGapMs.setValue(lastGapMs);
+                    } finally {
+                        revertingSpinner = false;
+                    }
+                    return;
+                }
+                lastMaxChars = ((Number) spnMaxChars.getValue()).intValue();
+                lastGapMs = ((Number) spnGapMs.getValue()).intValue();
+                updatePreview(previewedEntry, true);
+            } else {
+                lastMaxChars = ((Number) spnMaxChars.getValue()).intValue();
+                lastGapMs = ((Number) spnGapMs.getValue()).intValue();
+            }
+        };
+        spnMaxChars.addChangeListener(spinnerRefreshListener);
+        spnGapMs.addChangeListener(spinnerRefreshListener);
         previewPanel.setSaveHandler(this::saveEditedPreview);
     }
 
@@ -567,6 +626,9 @@ public class MidiNewlineFixer extends JFrame {
         options.fixCrossEvent = chkCrossEvent.isSelected();
         options.collapseDuplicates = true;
         options.stripLeadingNewlines = true;
+        options.autoInsertNewlines = chkAutoNewline.isSelected();
+        options.autoNewlineMaxChars = ((Number) spnMaxChars.getValue()).intValue();
+        options.autoNewlineGapMs = ((Number) spnGapMs.getValue()).intValue();
         options.dryRun = dryRun;
         options.createBackup = chkBackup.isSelected();
         return options;
@@ -668,6 +730,9 @@ public class MidiNewlineFixer extends JFrame {
         chkCrossEvent.setEnabled(!busy);
         chkRecursive.setEnabled(!busy);
         chkBackup.setEnabled(!busy);
+        chkAutoNewline.setEnabled(!busy);
+        spnMaxChars.setEnabled(!busy && chkAutoNewline.isSelected());
+        spnGapMs.setEnabled(!busy && chkAutoNewline.isSelected());
     }
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {

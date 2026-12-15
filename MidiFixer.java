@@ -49,6 +49,9 @@ public final class MidiFixer {
         public boolean collapseDuplicates = true;
         public boolean stripLeadingNewlines = true;
         public boolean stripAllRightsReserved = true;
+        public boolean autoInsertNewlines = false;
+        public int autoNewlineMaxChars = 36;
+        public int autoNewlineGapMs = 1200;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -61,6 +64,9 @@ public final class MidiFixer {
             o.collapseDuplicates = this.collapseDuplicates;
             o.stripLeadingNewlines = this.stripLeadingNewlines;
             o.stripAllRightsReserved = this.stripAllRightsReserved;
+            o.autoInsertNewlines = this.autoInsertNewlines;
+            o.autoNewlineMaxChars = this.autoNewlineMaxChars;
+            o.autoNewlineGapMs = this.autoNewlineGapMs;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -520,7 +526,8 @@ public final class MidiFixer {
                 int tracksMod = 0;
 
                 if (mergedTrack != null) {
-                    TrackResult tr = fixTrack(mergedTrack, 0, mergedTrack.length, options);
+                    int division = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
+                    TrackResult tr = fixTrack(mergedTrack, 0, mergedTrack.length, options, division);
                     lyricFixes = tr.lyricFixes;
                     textFixes = tr.textFixes;
                     crossFixes = tr.crossEventFixes;
@@ -569,7 +576,8 @@ public final class MidiFixer {
             int payloadStart = pos + 8;
 
             if (isMTrk) {
-                TrackResult tr = fixTrack(data, payloadStart, payloadStart + chunkLen, options);
+                int division = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
+                TrackResult tr = fixTrack(data, payloadStart, payloadStart + chunkLen, options, division);
                 lyricFixes += tr.lyricFixes;
                 textFixes += tr.textFixes;
                 crossFixes += tr.crossEventFixes;
@@ -620,7 +628,7 @@ public final class MidiFixer {
         byte[] newTrackBytes;
     }
 
-    private static TrackResult fixTrack(byte[] data, int start, int end, Options options) {
+    private static TrackResult fixTrack(byte[] data, int start, int end, Options options, int division) {
         TrackResult tr = new TrackResult();
         List<TrackEvent> events = new ArrayList<TrackEvent>();
 
@@ -965,6 +973,10 @@ public final class MidiFixer {
                     tr.textFixes += converted;
                 }
             }
+        }
+
+        if (options.autoInsertNewlines) {
+            insertAutoNewlines(events, trackName, textChannelIsChords, division, options, tr);
         }
 
         if (tr.lyricFixes + tr.textFixes == 0) {
@@ -1436,6 +1448,306 @@ public final class MidiFixer {
                 cutsByEvent.put(s.event, list);
             }
             list.add(new int[]{s.start, s.end});
+        }
+    }
+
+    private static void insertAutoNewlines(List<TrackEvent> events, String trackName,
+                                           boolean textChannelIsChords, int division,
+                                           Options options, TrackResult tr) {
+        int maxChars = Math.max(8, options.autoNewlineMaxChars);
+        int gapThresholdMs = Math.max(50, options.autoNewlineGapMs);
+        byte target = options.targetByte;
+
+        boolean isSmpte = (division & 0x8000) != 0;
+        double smpteMsPerTick = 1.0;
+        int ppqn = 480;
+        if (isSmpte) {
+            int rawFps = -(byte) ((division >> 8) & 0xFF);
+            double fps = (rawFps == 29) ? 29.97 : Math.max(1, rawFps);
+            int tpf = Math.max(1, division & 0xFF);
+            smpteMsPerTick = 1000.0 / (fps * tpf);
+        } else {
+            ppqn = (division > 0) ? division : 480;
+        }
+
+        long tempoUsPerQuarter = 500000L; // 120 BPM default
+        double currentMs = 0.0;
+
+        int lineLen = 0;
+        double prevEventMs = -1.0;
+        boolean prevEndedWithBreakable = true;
+        TrackEvent lastWordStartEv = null;
+        int lastWordStartLen = 0;
+
+        for (int i = 0; i < events.size(); i++) {
+            TrackEvent ev = events.get(i);
+            if (ev.deltaTime > 0) {
+                if (isSmpte) {
+                    currentMs += ev.deltaTime * smpteMsPerTick;
+                } else {
+                    currentMs += (ev.deltaTime * (double) tempoUsPerQuarter) / (ppqn * 1000.0);
+                }
+            }
+
+            // Update tempo map on Set Tempo (FF 51 03 tt tt tt)
+            if (!ev.isTargetMeta && ev.metaType == 0x51 && ev.rawBody != null && ev.rawBody.length >= 6
+                    && (ev.rawBody[0] & 0xFF) == 0xFF && (ev.rawBody[1] & 0xFF) == 0x51
+                    && (ev.rawBody[2] & 0xFF) == 0x03) {
+                tempoUsPerQuarter = ((ev.rawBody[3] & 0xFFL) << 16)
+                        | ((ev.rawBody[4] & 0xFFL) << 8)
+                        | (ev.rawBody[5] & 0xFFL);
+                if (tempoUsPerQuarter <= 0) {
+                    tempoUsPerQuarter = 500000L;
+                }
+            }
+
+            if (ev.removed || !ev.isTargetMeta || ev.payload == null || ev.payload.length == 0) {
+                continue;
+            }
+            if (isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+                continue;
+            }
+
+            if (!hasVisibleText(ev.payload)) {
+                if (containsAnyNewline(ev.payload)) {
+                    lineLen = 0;
+                    lastWordStartEv = null;
+                    lastWordStartLen = 0;
+                    prevEndedWithBreakable = true;
+                } else {
+                    lineLen += countDisplayChars(ev.payload, 0, ev.payload.length);
+                    prevEndedWithBreakable = true;
+                }
+                continue;
+            }
+
+            // Does this event already begin with a newline?
+            if (startsWithNewlineAfterBlanks(ev.payload)) {
+                lineLen = 0;
+                lastWordStartEv = null;
+                lastWordStartLen = 0;
+                prevEndedWithBreakable = true;
+                wrapLongSegmentsInEvent(ev, maxChars, target, tr);
+                lineLen = charsAfterLastNewline(ev.payload);
+                prevEventMs = currentMs;
+                prevEndedWithBreakable = endsWithBreakableChar(ev.payload);
+                continue;
+            }
+
+            int firstSegLen = charsBeforeFirstNewline(ev.payload);
+            boolean startsNewWord = prevEndedWithBreakable || startsWithSpace(ev.payload);
+            boolean insertedBreakBeforeCurrent = false;
+
+            if (lineLen > 0 && prevEventMs >= 0.0 && (currentMs - prevEventMs) >= gapThresholdMs) {
+                prependNewlineTrimSpaces(ev, target, tr);
+                lineLen = 0;
+                lastWordStartEv = null;
+                lastWordStartLen = 0;
+                insertedBreakBeforeCurrent = true;
+            } else if (lineLen > 0 && lineLen + firstSegLen > maxChars) {
+                if (startsNewWord) {
+                    prependNewlineTrimSpaces(ev, target, tr);
+                    lineLen = 0;
+                    lastWordStartEv = null;
+                    lastWordStartLen = 0;
+                    insertedBreakBeforeCurrent = true;
+                } else if (lastWordStartEv != null && lastWordStartLen > 0) {
+                    int trimmed = prependNewlineTrimSpaces(lastWordStartEv, target, tr);
+                    lineLen = Math.max(0, lineLen - lastWordStartLen - trimmed);
+                    lastWordStartEv = null;
+                    lastWordStartLen = 0;
+                    if (lineLen > 0 && lineLen + firstSegLen > maxChars) {
+                        prependNewlineTrimSpaces(ev, target, tr);
+                        lineLen = 0;
+                        insertedBreakBeforeCurrent = true;
+                    }
+                } else {
+                    prependNewlineTrimSpaces(ev, target, tr);
+                    lineLen = 0;
+                    lastWordStartEv = null;
+                    lastWordStartLen = 0;
+                    insertedBreakBeforeCurrent = true;
+                }
+            }
+
+            wrapLongSegmentsInEvent(ev, maxChars, target, tr);
+
+            if (containsNewlineAfterFirstByte(ev.payload)) {
+                lineLen = charsAfterLastNewline(ev.payload);
+                lastWordStartEv = null;
+                lastWordStartLen = 0;
+            } else {
+                int added = insertedBreakBeforeCurrent
+                        ? charsAfterLastNewline(ev.payload)
+                        : countDisplayChars(ev.payload, 0, ev.payload.length);
+                if (!insertedBreakBeforeCurrent && lineLen > 0 && startsNewWord) {
+                    lastWordStartEv = ev;
+                    lastWordStartLen = lineLen;
+                }
+                lineLen += added;
+            }
+            prevEventMs = currentMs;
+            prevEndedWithBreakable = endsWithBreakableChar(ev.payload);
+        }
+    }
+
+    private static boolean containsAnyNewline(byte[] payload) {
+        for (int i = 0; i < payload.length; i++) {
+            if (isNewline(payload[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsNewlineAfterFirstByte(byte[] payload) {
+        for (int i = 1; i < payload.length; i++) {
+            if (isNewline(payload[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean startsWithNewlineAfterBlanks(byte[] payload) {
+        for (int i = 0; i < payload.length; i++) {
+            if (isNewline(payload[i])) {
+                return true;
+            }
+            if (!isBlankSeparator(payload[i])) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean startsWithSpace(byte[] payload) {
+        return payload.length > 0 && isBlankSeparator(payload[0]);
+    }
+
+    private static boolean endsWithBreakableChar(byte[] payload) {
+        if (payload.length == 0) {
+            return true;
+        }
+        byte last = payload[payload.length - 1];
+        return isNewline(last) || isBlankSeparator(last) || last == (byte) '-';
+    }
+
+    private static int countDisplayChars(byte[] payload, int from, int to) {
+        int count = 0;
+        for (int i = from; i < to; i++) {
+            byte b = payload[i];
+            if (b != 0 && !isNewline(b)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int charsBeforeFirstNewline(byte[] payload) {
+        int count = 0;
+        for (int i = 0; i < payload.length; i++) {
+            byte b = payload[i];
+            if (isNewline(b)) {
+                break;
+            }
+            if (b != 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int charsAfterLastNewline(byte[] payload) {
+        int lastNl = -1;
+        for (int i = 0; i < payload.length; i++) {
+            if (isNewline(payload[i])) {
+                lastNl = i;
+            }
+        }
+        return countDisplayChars(payload, lastNl + 1, payload.length);
+    }
+
+    private static int prependNewlineTrimSpaces(TrackEvent ev, byte target, TrackResult tr) {
+        int skip = 0;
+        while (skip < ev.payload.length && ev.payload[skip] == (byte) ' ') {
+            skip++;
+        }
+        int keepLen = ev.payload.length - skip;
+        byte[] updated = new byte[1 + keepLen];
+        updated[0] = target;
+        if (keepLen > 0) {
+            System.arraycopy(ev.payload, skip, updated, 1, keepLen);
+        }
+        ev.payload = updated;
+        if (ev.metaType == META_LYRIC) {
+            tr.lyricFixes++;
+        } else {
+            tr.textFixes++;
+        }
+        return skip;
+    }
+
+    private static void wrapLongSegmentsInEvent(TrackEvent ev, int maxChars, byte target, TrackResult tr) {
+        byte[] p = ev.payload;
+        if (p == null || p.length <= maxChars) {
+            return;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(p.length + 8);
+        int inserted = 0;
+        int segStart = 0;
+        int i = 0;
+        while (i <= p.length) {
+            if (i == p.length || isNewline(p[i])) {
+                int segLen = i - segStart;
+                if (segLen > maxChars) {
+                    int cur = segStart;
+                    while (i - cur > maxChars) {
+                        int breakAt = -1;
+                        for (int k = cur + maxChars; k > cur; k--) {
+                            if (p[k] == (byte) ' ') {
+                                breakAt = k;
+                                break;
+                            }
+                        }
+                        if (breakAt > cur) {
+                            int nextNonSpace = breakAt + 1;
+                            while (nextNonSpace < i && p[nextNonSpace] == (byte) ' ') {
+                                nextNonSpace++;
+                            }
+                            out.write(p, cur, breakAt - cur);
+                            if (nextNonSpace < i) {
+                                out.write(target);
+                                inserted++;
+                            }
+                            cur = nextNonSpace;
+                        } else {
+                            out.write(p, cur, maxChars);
+                            out.write(target);
+                            inserted++;
+                            cur += maxChars;
+                        }
+                    }
+                    if (cur < i) {
+                        out.write(p, cur, i - cur);
+                    }
+                } else if (segLen > 0) {
+                    out.write(p, segStart, segLen);
+                }
+                if (i < p.length) {
+                    out.write(p[i]);
+                }
+                segStart = i + 1;
+            }
+            i++;
+        }
+        if (inserted > 0) {
+            ev.payload = out.toByteArray();
+            if (ev.metaType == META_LYRIC) {
+                tr.lyricFixes += inserted;
+            } else {
+                tr.textFixes += inserted;
+            }
         }
     }
 
