@@ -418,16 +418,16 @@ public class MidiNewlineFixer extends JFrame {
         formatRow.add(cmbInputSource);
         formatRow.add(new JLabel("Output testo:"));
         formatRow.add(cmbOutputFormat);
-        chkUppercase.setToolTipText("Converte in TUTTO MAIUSCOLO il testo karaoke in output (preserva accordi e metadati)");
-        formatRow.add(chkUppercase);
-        chkAccentsToApostrophe.setToolTipText("Converte i caratteri accentati maiuscoli e minuscoli nelle rispettive lettere con apice (es. à -> a', È -> E')");
-        formatRow.add(chkAccentsToApostrophe);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
         metaRow.add(chkLyric);
         metaRow.add(chkText);
         metaRow.add(chkCrossEvent);
+        chkUppercase.setToolTipText("Converte in TUTTO MAIUSCOLO il testo karaoke in output (preserva accordi e metadati)");
+        metaRow.add(chkUppercase);
+        chkAccentsToApostrophe.setToolTipText("Converte i caratteri accentati maiuscoli e minuscoli nelle rispettive lettere con apice (es. à -> a', È -> E')");
+        metaRow.add(chkAccentsToApostrophe);
 
         JPanel autoNlRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         autoNlRow.add(chkAutoNewline);
