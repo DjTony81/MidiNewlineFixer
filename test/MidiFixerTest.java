@@ -1787,7 +1787,10 @@ public class MidiFixerTest {
     private static void testPreviewPanelUndoUntilSave() throws Exception {
         byte[] smf = buildSmf(buildTrack(
                 metaEvent(0, 0x05, "Ciao ".getBytes(StandardCharsets.ISO_8859_1)),
-                metaEvent(100, 0x05, "mondo".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "mon".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(200, 0x05, "do\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(300, 0x05, "bel".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(400, 0x05, "lo".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(10)
         ));
         Path tmp = Files.createTempFile("mnf-undo-", ".mid");
@@ -1798,10 +1801,26 @@ public class MidiFixerTest {
             javax.swing.SwingUtilities.invokeAndWait(() -> {
                 try {
                     TextPreviewPanel panel = new TextPreviewPanel();
+                    final java.util.Deque<byte[]> stagedHistory = new java.util.ArrayDeque<byte[]>();
                     final byte[][] savedHolder = new byte[1][];
                     panel.setSaveHandler((file, bytes) -> {
+                        stagedHistory.push(savedHolder[0] != null ? savedHolder[0] : new byte[0]);
                         savedHolder[0] = bytes;
                         return true;
+                    });
+                    panel.setStagedUndoHandler(new TextPreviewPanel.StagedUndoHandler() {
+                        @Override
+                        public boolean canUndoStaged(Path file) {
+                            return !stagedHistory.isEmpty();
+                        }
+
+                        @Override
+                        public boolean onUndoStaged(Path file) {
+                            if (stagedHistory.isEmpty()) return false;
+                            byte[] prev = stagedHistory.pop();
+                            savedHolder[0] = (prev.length == 0) ? null : prev;
+                            return true;
+                        }
                     });
                     panel.showPreview(tmp, preview);
                     assertTrue(!panel.canUndo(), "Undo stack must start empty");
@@ -1810,39 +1829,42 @@ public class MidiFixerTest {
                     java.lang.reflect.Field paneField = TextPreviewPanel.class.getDeclaredField("afterPane");
                     paneField.setAccessible(true);
                     javax.swing.JTextPane afterPane = (javax.swing.JTextPane) paneField.get(panel);
-                    javax.swing.text.Document doc = afterPane.getDocument();
+                    javax.swing.text.AbstractDocument doc = (javax.swing.text.AbstractDocument) afterPane.getDocument();
 
-                    // Edit 1: insert "!" at end
-                    doc.insertString(doc.getLength(), "!", null);
-                    assertEquals("Ciao mondo!", afterPane.getText(), "Text after edit 1");
+                    // Edit 1: replace across syllable boundaries ("mon" + "do" -> "casa")
+                    doc.replace(5, 5, "casa", null);
+                    assertEquals("Ciao casa\nbello", afterPane.getText(), "Text after cross-syllable replace");
                     assertTrue(panel.canUndo(), "Undo must be available after edit 1");
                     assertTrue(panel.hasUnsavedEdits(), "Dirty must be true after edit 1");
 
-                    // Edit 2: insert "?" at end
-                    doc.insertString(doc.getLength(), "?", null);
-                    assertEquals("Ciao mondo!?", afterPane.getText(), "Text after edit 2");
+                    // Edit 2: insert "!" at end
+                    doc.insertString(doc.getLength(), "!", null);
+                    assertEquals("Ciao casa\nbello!", afterPane.getText(), "Text after edit 2");
 
                     // Undo step 1 -> reverts edit 2
                     assertTrue(panel.undo(), "First undo should succeed");
-                    assertEquals("Ciao mondo!", afterPane.getText(), "Text after first undo");
+                    assertEquals("Ciao casa\nbello", afterPane.getText(), "Text after first undo");
                     assertTrue(panel.canUndo(), "Undo still available for edit 1");
                     assertTrue(panel.hasUnsavedEdits(), "Still dirty after partial undo");
 
                     // Undo step 2 -> reverts edit 1, back to clean state
                     assertTrue(panel.undo(), "Second undo should succeed");
-                    assertEquals("Ciao mondo", afterPane.getText(), "Text restored to original after second undo");
+                    assertEquals("Ciao mondo\nbello", afterPane.getText(), "Text restored to original after second undo");
                     assertTrue(!panel.canUndo(), "Undo stack empty after undoing all edits");
                     assertTrue(!panel.hasUnsavedEdits(), "Dirty cleared after undoing all edits");
 
-                    // Edit again and save -> undo stack must clear on save
-                    doc.insertString(doc.getLength(), "!", null);
-                    assertTrue(panel.canUndo(), "Undo available before save");
-                    java.lang.reflect.Method saveMethod = TextPreviewPanel.class.getDeclaredMethod("triggerSave");
-                    saveMethod.setAccessible(true);
-                    saveMethod.invoke(panel);
-                    assertTrue(savedHolder[0] != null, "Save handler must receive edited MIDI bytes");
-                    assertTrue(!panel.canUndo(), "Undo stack must be cleared once saved");
-                    assertTrue(!panel.hasUnsavedEdits(), "Dirty must be cleared once saved");
+                    // Cross-syllable replace again + Apply -> verify MIDI output is NOT scrambled
+                    doc.replace(5, 5, "casa", null);
+                    assertTrue(panel.applyPendingEdits(), "Apply edits should succeed");
+                    assertTrue(savedHolder[0] != null, "Apply handler must receive edited MIDI bytes");
+                    MidiFixer.PreviewData appliedPrev = MidiFixer.buildPreviewWithStagedAfter(
+                            smf, savedHolder[0], new MidiFixer.Options());
+                    assertEquals("Ciao casa\nbello", appliedPrev.afterText,
+                            "Applied cross-syllable edit must not duplicate or scramble text");
+                    assertTrue(panel.canUndo(), "Undo must remain available after Apply via staged undo");
+                    assertTrue(panel.undo(), "Undo after Apply should revert staged edit");
+                    assertTrue(savedHolder[0] == null, "Staged bytes should revert to original after staged undo");
+                    assertTrue(!panel.canUndo(), "Undo empty after reverting staged edit");
                 } catch (Throwable t) {
                     edtErr[0] = t;
                 }

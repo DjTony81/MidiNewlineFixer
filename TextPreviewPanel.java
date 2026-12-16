@@ -54,6 +54,11 @@ public class TextPreviewPanel extends JPanel {
         boolean onSaveEditedMidi(Path file, byte[] editedMidiBytes);
     }
 
+    public interface StagedUndoHandler {
+        boolean canUndoStaged(Path file);
+        boolean onUndoStaged(Path file);
+    }
+
     private static final String PLACEHOLDER = "Seleziona un file nella tabella dei risultati (o scegli un singolo file) per vedere l'anteprima del testo.";
 
     private final JLabel infoLabel = new JLabel(PLACEHOLDER);
@@ -63,7 +68,7 @@ public class TextPreviewPanel extends JPanel {
     private final JButton btnWordBoxFit = new JButton("Incastra testo WORDBOX...");
     private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
     private final JButton btnUndo = new JButton("Undo");
-    private final JButton btnSaveEdits = new JButton("Salva modifiche");
+    private final JButton btnSaveEdits = new JButton("Applica");
 
     private final JTextArea beforeArea = new JTextArea();
     private final JTextPane afterPane;
@@ -78,6 +83,8 @@ public class TextPreviewPanel extends JPanel {
     private Path currentFile;
     private MidiFixer.PreviewData currentPreview;
     private SaveHandler saveHandler;
+    private StagedUndoHandler stagedUndoHandler;
+    private boolean currentHasStagedEdits = false;
     private static final int MAX_UNDO_STEPS = 200;
     private final List<EventSpan> eventSpans = new ArrayList<EventSpan>();
     private final Set<Long> removedEventKeys = new LinkedHashSet<Long>();
@@ -191,12 +198,14 @@ public class TextPreviewPanel extends JPanel {
                 if (!updatingDocument && text != null && !text.isEmpty()) {
                     pushUndoSnapshot(fb.getDocument());
                 }
+                int beforeLen = fb.getDocument().getLength();
                 super.insertString(fb, offset, text, attr);
-                if (!updatingDocument && text != null && !text.isEmpty()) {
+                int actualInsLen = fb.getDocument().getLength() - beforeLen;
+                if (!updatingDocument && actualInsLen > 0) {
                     int hint = (offset == lastRemovedOffset) ? lastRemovedSpan : -1;
                     lastRemovedOffset = -1;
                     lastRemovedSpan = -1;
-                    adjustSpansForInsert(offset, text.length(), hint);
+                    adjustSpansForInsert(offset, actualInsLen, hint);
                 }
             }
 
@@ -206,9 +215,11 @@ public class TextPreviewPanel extends JPanel {
                     pushUndoSnapshot(fb.getDocument());
                 }
                 int removedSpan = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                int beforeLen = fb.getDocument().getLength();
                 super.remove(fb, offset, length);
-                if (!updatingDocument && length > 0) {
-                    adjustSpansForRemove(offset, length);
+                int actualRemLen = beforeLen - fb.getDocument().getLength();
+                if (!updatingDocument && actualRemLen > 0) {
+                    adjustSpansForRemove(offset, actualRemLen);
                     lastRemovedOffset = offset;
                     lastRemovedSpan = removedSpan;
                 }
@@ -222,17 +233,20 @@ public class TextPreviewPanel extends JPanel {
                     pushUndoSnapshot(fb.getDocument());
                 }
                 int targetIdx = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                int beforeLen = fb.getDocument().getLength();
                 super.replace(fb, offset, length, text, attrs);
+                int afterLen = fb.getDocument().getLength();
                 if (!updatingDocument) {
                     if (length > 0) {
                         adjustSpansForRemove(offset, length);
                     }
-                    if (text != null && !text.isEmpty()) {
+                    int actualInsLen = afterLen - (beforeLen - length);
+                    if (actualInsLen > 0) {
                         int hint = (targetIdx >= 0) ? targetIdx
                                 : (offset == lastRemovedOffset ? lastRemovedSpan : -1);
                         lastRemovedOffset = -1;
                         lastRemovedSpan = -1;
-                        adjustSpansForInsert(offset, text.length(), hint);
+                        adjustSpansForInsert(offset, actualInsLen, hint);
                     } else if (length > 0) {
                         lastRemovedOffset = offset;
                         lastRemovedSpan = targetIdx;
@@ -280,9 +294,9 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
-        btnUndo.setToolTipText("Annulla l'ultima modifica non salvata nel pannello Dopo (Ctrl+Z)");
+        btnUndo.setToolTipText("Annulla l'ultima modifica fino al salvataggio su disco con Correggi (Ctrl+Z)");
         btnUndo.setEnabled(false);
-        btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
+        btnSaveEdits.setToolTipText("Applica in memoria le modifiche del pannello Dopo senza salvare su disco (usa Correggi per salvare il file)");
         btnSaveEdits.setEnabled(false);
 
         chkShowChords.addActionListener(e -> refreshText());
@@ -362,7 +376,15 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public boolean canUndo() {
-        return !undoStack.isEmpty();
+        return !undoStack.isEmpty() || canUndoStagedCurrent();
+    }
+
+    private boolean canUndoStagedCurrent() {
+        return stagedUndoHandler != null && currentFile != null && stagedUndoHandler.canUndoStaged(currentFile);
+    }
+
+    public void setStagedUndoHandler(StagedUndoHandler handler) {
+        this.stagedUndoHandler = handler;
     }
 
     private void pushUndoSnapshot(javax.swing.text.Document doc) {
@@ -388,7 +410,13 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public boolean undo() {
-        if (undoStack.isEmpty() || currentPreview == null) {
+        if (currentPreview == null) {
+            return false;
+        }
+        if (undoStack.isEmpty()) {
+            if (canUndoStagedCurrent()) {
+                return stagedUndoHandler.onUndoStaged(currentFile);
+            }
             return false;
         }
         EditSnapshot snap = undoStack.pop();
@@ -416,13 +444,15 @@ public class TextPreviewPanel extends JPanel {
         }
         boolean stillDirty = !undoStack.isEmpty();
         dirty = stillDirty;
-        btnUndo.setEnabled(stillDirty);
+        btnUndo.setEnabled(stillDirty || canUndoStagedCurrent());
         btnSaveEdits.setEnabled(stillDirty && saveHandler != null && !eventSpans.isEmpty());
         chkMarkers.setEnabled(!stillDirty);
         chkShowChords.setEnabled(!stillDirty);
         int lines = MidiFixer.countLines(afterPane.getText());
         if (stillDirty) {
             afterBorder.setTitle("Dopo (modificato * - " + lines + " righe)");
+        } else if (currentHasStagedEdits) {
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + lines + " righe)");
         } else {
             afterBorder.setTitle("Dopo (corretto - modificabile - " + lines + " righe)");
         }
@@ -448,7 +478,7 @@ public class TextPreviewPanel extends JPanel {
         } else {
             boolean hasPreview = (currentPreview != null);
             afterPane.setEditable(hasPreview && !chkMarkers.isSelected() && !eventSpans.isEmpty());
-            btnUndo.setEnabled(hasPreview && !undoStack.isEmpty());
+            btnUndo.setEnabled(hasPreview && canUndo());
             btnSaveEdits.setEnabled(hasPreview && dirty && saveHandler != null && !eventSpans.isEmpty());
             btnNoteEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
             btnWordBoxFit.setEnabled(hasPreview && currentPreview.wordBoxOnlyQuestionMarks);
@@ -458,6 +488,7 @@ public class TextPreviewPanel extends JPanel {
     public void clearPreview() {
         currentFile = null;
         currentPreview = null;
+        currentHasStagedEdits = false;
         eventSpans.clear();
         removedEventKeys.clear();
         undoStack.clear();
@@ -488,6 +519,7 @@ public class TextPreviewPanel extends JPanel {
     public void showError(Path file, String message) {
         currentFile = file;
         currentPreview = null;
+        currentHasStagedEdits = false;
         eventSpans.clear();
         removedEventKeys.clear();
         undoStack.clear();
@@ -517,8 +549,13 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public void showPreview(Path file, MidiFixer.PreviewData data) {
+        showPreview(file, data, false);
+    }
+
+    public void showPreview(Path file, MidiFixer.PreviewData data, boolean hasStagedEdits) {
         this.currentFile = file;
         this.currentPreview = data;
+        this.currentHasStagedEdits = hasStagedEdits;
         this.dirty = false;
         boolean hasWbQ = false;
         if (data != null && data.wordBoxOnlyQuestionMarks) {
@@ -533,7 +570,7 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(hasWbQ);
         btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
         undoStack.clear();
-        btnUndo.setEnabled(false);
+        btnUndo.setEnabled(canUndoStagedCurrent());
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -663,9 +700,13 @@ public class TextPreviewPanel extends JPanel {
         infoLabel.setToolTipText(currentFile != null ? currentFile.toAbsolutePath().toString() : null);
 
         beforeBorder.setTitle("Prima (originale - " + bLines + " righe)");
-        afterBorder.setTitle(markers
-                ? "Dopo (corretto - sola lettura con marcatori - " + aLines + " righe)"
-                : "Dopo (corretto - modificabile - " + aLines + " righe)");
+        if (markers) {
+            afterBorder.setTitle("Dopo (sola lettura con marcatori - " + aLines + " righe)");
+        } else if (currentHasStagedEdits) {
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + aLines + " righe)");
+        } else {
+            afterBorder.setTitle("Dopo (corretto - modificabile - " + aLines + " righe)");
+        }
         leftScroll.repaint();
         rightScroll.repaint();
 
@@ -707,7 +748,7 @@ public class TextPreviewPanel extends JPanel {
         } finally {
             updatingDocument = false;
             dirty = false;
-            btnUndo.setEnabled(false);
+            btnUndo.setEnabled(canUndoStagedCurrent());
             btnSaveEdits.setEnabled(false);
         }
     }
@@ -717,7 +758,7 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         dirty = true;
-        btnUndo.setEnabled(!undoStack.isEmpty());
+        btnUndo.setEnabled(canUndo());
         btnSaveEdits.setEnabled(saveHandler != null && !eventSpans.isEmpty());
         chkMarkers.setEnabled(false);
         chkShowChords.setEnabled(false);
@@ -783,24 +824,23 @@ public class TextPreviewPanel extends JPanel {
         return -1;
     }
 
+    private static int shiftPosForRemove(int pos, int rStart, int rEnd) {
+        if (pos <= rStart) {
+            return pos;
+        }
+        if (pos >= rEnd) {
+            return pos - (rEnd - rStart);
+        }
+        return rStart;
+    }
+
     private void adjustSpansForRemove(int offset, int length) {
         int rStart = offset;
         int rEnd = offset + length;
         for (int i = 0; i < eventSpans.size(); i++) {
             EventSpan span = eventSpans.get(i);
-            if (span.start >= rEnd) {
-                span.start -= length;
-                span.end -= length;
-            } else if (span.end > rStart) {
-                int overlap = Math.min(span.end, rEnd) - Math.max(span.start, rStart);
-                if (span.start > rStart) {
-                    span.start = rStart;
-                }
-                span.end -= overlap;
-                if (span.end < span.start) {
-                    span.end = span.start;
-                }
-            }
+            span.start = shiftPosForRemove(span.start, rStart, rEnd);
+            span.end = shiftPosForRemove(span.end, rStart, rEnd);
         }
     }
 
@@ -961,10 +1001,17 @@ public class TextPreviewPanel extends JPanel {
         return count > 0 ? (count - 1) : -1;
     }
 
-    private void triggerSave() {
+    public boolean applyPendingEdits() {
+        if (!dirty) {
+            return true;
+        }
+        return triggerSave();
+    }
+
+    private boolean triggerSave() {
         if (currentFile == null || currentPreview == null || currentPreview.baseAfterBytes == null
                 || saveHandler == null || eventSpans.isEmpty()) {
-            return;
+            return false;
         }
         StyledDocument doc = afterPane.getStyledDocument();
         int docLen = doc.getLength();
@@ -972,7 +1019,7 @@ public class TextPreviewPanel extends JPanel {
         try {
             fullText = doc.getText(0, docLen);
         } catch (BadLocationException e) {
-            return;
+            return false;
         }
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
@@ -1015,7 +1062,7 @@ public class TextPreviewPanel extends JPanel {
                     ex.getMessage(),
                     "Caratteri non supportati",
                     JOptionPane.ERROR_MESSAGE);
-            return;
+            return false;
         }
 
         byte[] editedBytes = MidiFixer.applyEditedEvents(
@@ -1023,10 +1070,12 @@ public class TextPreviewPanel extends JPanel {
         if (saveHandler.onSaveEditedMidi(currentFile, editedBytes)) {
             undoStack.clear();
             dirty = false;
-            btnUndo.setEnabled(false);
+            btnUndo.setEnabled(canUndoStagedCurrent());
             btnSaveEdits.setEnabled(false);
             chkMarkers.setEnabled(true);
             chkShowChords.setEnabled(true);
+            return true;
         }
+        return false;
     }
 }

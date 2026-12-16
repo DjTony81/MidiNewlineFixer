@@ -4584,6 +4584,42 @@ public final class MidiFixer {
                 resolvedIn, wbOnlyQ);
     }
 
+    public static PreviewData buildPreviewWithStagedAfter(byte[] originalData, byte[] stagedAfterData, Options options) {
+        if (stagedAfterData == null) {
+            return buildPreview(originalData, options);
+        }
+        PreviewData origPrev = buildPreview(originalData, options);
+        if (!origPrev.fixResult.validMidi) {
+            return origPrev;
+        }
+        TrackSourceInfo stagedSrc = detectFileSources(stagedAfterData);
+        Options afterOpts = options.copy();
+        afterOpts.inputSource = InputLyricSource.AUTO;
+        InputLyricSource resolvedAfterIn = resolveInputSource(afterOpts, stagedSrc);
+        if (resolvedAfterIn != null) {
+            afterOpts.inputSource = resolvedAfterIn;
+            if (resolvedAfterIn == InputLyricSource.TEXT || resolvedAfterIn == InputLyricSource.SOFT_KARAOKE) {
+                afterOpts.fixText = true;
+            } else if (resolvedAfterIn != InputLyricSource.WORDBOX) {
+                afterOpts.fixLyric = true;
+            }
+        }
+        List<PreviewEvent> afterEvents = extractTimedTextEvents(stagedAfterData, afterOpts);
+        String afterText = renderPreviewEvents(afterEvents, false, false);
+        String afterMarkers = renderPreviewEvents(afterEvents, true, false);
+        int chords = 0;
+        for (PreviewEvent ev : afterEvents) {
+            if (ev.chord) {
+                chords++;
+            }
+        }
+        boolean wbOnlyQ = stagedSrc.hasAnyWordBox && !stagedSrc.hasValidWordBox;
+        return new PreviewData(origPrev.fixResult, stagedAfterData, origPrev.beforeEvents, afterEvents,
+                origPrev.beforeText, afterText, origPrev.beforeMarkers, afterMarkers,
+                origPrev.beforeLines, countLines(afterText), afterEvents.size(), chords,
+                resolvedAfterIn != null ? resolvedAfterIn : origPrev.detectedSource, wbOnlyQ);
+    }
+
     public static byte[] encodeEditedText(String text) {
         if (text == null || text.isEmpty()) {
             return new byte[0];
