@@ -54,6 +54,11 @@ public class TextPreviewPanel extends JPanel {
         boolean onSaveEditedMidi(Path file, byte[] editedMidiBytes);
     }
 
+    public interface StagedUndoHandler {
+        boolean canUndoStaged(Path file);
+        boolean onUndoStaged(Path file);
+    }
+
     private static final String PLACEHOLDER = "Seleziona un file nella tabella dei risultati (o scegli un singolo file) per vedere l'anteprima del testo.";
 
     private final JLabel infoLabel = new JLabel(PLACEHOLDER);
@@ -63,7 +68,7 @@ public class TextPreviewPanel extends JPanel {
     private final JButton btnWordBoxFit = new JButton("Incastra testo WORDBOX...");
     private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
     private final JButton btnUndo = new JButton("Undo");
-    private final JButton btnSaveEdits = new JButton("Salva modifiche");
+    private final JButton btnSaveEdits = new JButton("Applica");
 
     private final JTextArea beforeArea = new JTextArea();
     private final JTextPane afterPane;
@@ -78,6 +83,8 @@ public class TextPreviewPanel extends JPanel {
     private Path currentFile;
     private MidiFixer.PreviewData currentPreview;
     private SaveHandler saveHandler;
+    private StagedUndoHandler stagedUndoHandler;
+    private boolean currentHasStagedEdits = false;
     private static final int MAX_UNDO_STEPS = 200;
     private final List<EventSpan> eventSpans = new ArrayList<EventSpan>();
     private final Set<Long> removedEventKeys = new LinkedHashSet<Long>();
@@ -191,12 +198,14 @@ public class TextPreviewPanel extends JPanel {
                 if (!updatingDocument && text != null && !text.isEmpty()) {
                     pushUndoSnapshot(fb.getDocument());
                 }
+                int beforeLen = fb.getDocument().getLength();
                 super.insertString(fb, offset, text, attr);
-                if (!updatingDocument && text != null && !text.isEmpty()) {
+                int actualInsLen = fb.getDocument().getLength() - beforeLen;
+                if (!updatingDocument && actualInsLen > 0) {
                     int hint = (offset == lastRemovedOffset) ? lastRemovedSpan : -1;
                     lastRemovedOffset = -1;
                     lastRemovedSpan = -1;
-                    adjustSpansForInsert(offset, text.length(), hint);
+                    adjustSpansForInsert(offset, actualInsLen, hint);
                 }
             }
 
@@ -206,9 +215,11 @@ public class TextPreviewPanel extends JPanel {
                     pushUndoSnapshot(fb.getDocument());
                 }
                 int removedSpan = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                int beforeLen = fb.getDocument().getLength();
                 super.remove(fb, offset, length);
-                if (!updatingDocument && length > 0) {
-                    adjustSpansForRemove(offset, length);
+                int actualRemLen = beforeLen - fb.getDocument().getLength();
+                if (!updatingDocument && actualRemLen > 0) {
+                    adjustSpansForRemove(offset, actualRemLen);
                     lastRemovedOffset = offset;
                     lastRemovedSpan = removedSpan;
                 }
@@ -222,17 +233,20 @@ public class TextPreviewPanel extends JPanel {
                     pushUndoSnapshot(fb.getDocument());
                 }
                 int targetIdx = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
+                int beforeLen = fb.getDocument().getLength();
                 super.replace(fb, offset, length, text, attrs);
+                int afterLen = fb.getDocument().getLength();
                 if (!updatingDocument) {
                     if (length > 0) {
                         adjustSpansForRemove(offset, length);
                     }
-                    if (text != null && !text.isEmpty()) {
+                    int actualInsLen = afterLen - (beforeLen - length);
+                    if (actualInsLen > 0) {
                         int hint = (targetIdx >= 0) ? targetIdx
                                 : (offset == lastRemovedOffset ? lastRemovedSpan : -1);
                         lastRemovedOffset = -1;
                         lastRemovedSpan = -1;
-                        adjustSpansForInsert(offset, text.length(), hint);
+                        adjustSpansForInsert(offset, actualInsLen, hint);
                     } else if (length > 0) {
                         lastRemovedOffset = offset;
                         lastRemovedSpan = targetIdx;
@@ -280,9 +294,9 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
-        btnUndo.setToolTipText("Annulla l'ultima modifica non salvata nel pannello Dopo (Ctrl+Z)");
+        btnUndo.setToolTipText("Annulla l'ultima modifica fino al salvataggio su disco con Correggi (Ctrl+Z)");
         btnUndo.setEnabled(false);
-        btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
+        btnSaveEdits.setToolTipText("Applica in memoria le modifiche del pannello Dopo senza salvare su disco (usa Correggi per salvare il file)");
         btnSaveEdits.setEnabled(false);
 
         chkShowChords.addActionListener(e -> refreshText());
@@ -362,7 +376,15 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public boolean canUndo() {
-        return !undoStack.isEmpty();
+        return !undoStack.isEmpty() || canUndoStagedCurrent();
+    }
+
+    private boolean canUndoStagedCurrent() {
+        return stagedUndoHandler != null && currentFile != null && stagedUndoHandler.canUndoStaged(currentFile);
+    }
+
+    public void setStagedUndoHandler(StagedUndoHandler handler) {
+        this.stagedUndoHandler = handler;
     }
 
     private void pushUndoSnapshot(javax.swing.text.Document doc) {
@@ -388,7 +410,13 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public boolean undo() {
-        if (undoStack.isEmpty() || currentPreview == null) {
+        if (currentPreview == null) {
+            return false;
+        }
+        if (undoStack.isEmpty()) {
+            if (canUndoStagedCurrent()) {
+                return stagedUndoHandler.onUndoStaged(currentFile);
+            }
             return false;
         }
         EditSnapshot snap = undoStack.pop();
@@ -416,13 +444,15 @@ public class TextPreviewPanel extends JPanel {
         }
         boolean stillDirty = !undoStack.isEmpty();
         dirty = stillDirty;
-        btnUndo.setEnabled(stillDirty);
+        btnUndo.setEnabled(stillDirty || canUndoStagedCurrent());
         btnSaveEdits.setEnabled(stillDirty && saveHandler != null && !eventSpans.isEmpty());
         chkMarkers.setEnabled(!stillDirty);
         chkShowChords.setEnabled(!stillDirty);
         int lines = MidiFixer.countLines(afterPane.getText());
         if (stillDirty) {
             afterBorder.setTitle("Dopo (modificato * - " + lines + " righe)");
+        } else if (currentHasStagedEdits) {
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + lines + " righe)");
         } else {
             afterBorder.setTitle("Dopo (corretto - modificabile - " + lines + " righe)");
         }
@@ -448,7 +478,7 @@ public class TextPreviewPanel extends JPanel {
         } else {
             boolean hasPreview = (currentPreview != null);
             afterPane.setEditable(hasPreview && !chkMarkers.isSelected() && !eventSpans.isEmpty());
-            btnUndo.setEnabled(hasPreview && !undoStack.isEmpty());
+            btnUndo.setEnabled(hasPreview && canUndo());
             btnSaveEdits.setEnabled(hasPreview && dirty && saveHandler != null && !eventSpans.isEmpty());
             btnNoteEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
             btnWordBoxFit.setEnabled(hasPreview && currentPreview.wordBoxOnlyQuestionMarks);
@@ -458,6 +488,7 @@ public class TextPreviewPanel extends JPanel {
     public void clearPreview() {
         currentFile = null;
         currentPreview = null;
+        currentHasStagedEdits = false;
         eventSpans.clear();
         removedEventKeys.clear();
         undoStack.clear();
@@ -488,6 +519,7 @@ public class TextPreviewPanel extends JPanel {
     public void showError(Path file, String message) {
         currentFile = file;
         currentPreview = null;
+        currentHasStagedEdits = false;
         eventSpans.clear();
         removedEventKeys.clear();
         undoStack.clear();
@@ -517,8 +549,13 @@ public class TextPreviewPanel extends JPanel {
     }
 
     public void showPreview(Path file, MidiFixer.PreviewData data) {
+        showPreview(file, data, false);
+    }
+
+    public void showPreview(Path file, MidiFixer.PreviewData data, boolean hasStagedEdits) {
         this.currentFile = file;
         this.currentPreview = data;
+        this.currentHasStagedEdits = hasStagedEdits;
         this.dirty = false;
         boolean hasWbQ = false;
         if (data != null && data.wordBoxOnlyQuestionMarks) {
@@ -533,7 +570,7 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(hasWbQ);
         btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
         undoStack.clear();
-        btnUndo.setEnabled(false);
+        btnUndo.setEnabled(canUndoStagedCurrent());
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -545,13 +582,17 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         byte[] rawBytes;
-        try {
-            rawBytes = Files.readAllBytes(currentFile);
-        } catch (IOException ex) {
-            JOptionPane.showMessageDialog(this,
-                    "Errore lettura MIDI: " + ex.getMessage(),
-                    "Incastra testo WORDBOX", JOptionPane.ERROR_MESSAGE);
-            return;
+        if (currentHasStagedEdits && currentPreview != null && currentPreview.baseAfterBytes != null) {
+            rawBytes = currentPreview.baseAfterBytes;
+        } else {
+            try {
+                rawBytes = Files.readAllBytes(currentFile);
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(this,
+                        "Errore lettura MIDI: " + ex.getMessage(),
+                        "Incastra testo WORDBOX", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
         }
         String name = (currentFile.getFileName() != null) ? currentFile.getFileName().toString() : "MIDI";
         java.awt.Window owner = SwingUtilities.getWindowAncestor(this);
@@ -663,9 +704,13 @@ public class TextPreviewPanel extends JPanel {
         infoLabel.setToolTipText(currentFile != null ? currentFile.toAbsolutePath().toString() : null);
 
         beforeBorder.setTitle("Prima (originale - " + bLines + " righe)");
-        afterBorder.setTitle(markers
-                ? "Dopo (corretto - sola lettura con marcatori - " + aLines + " righe)"
-                : "Dopo (corretto - modificabile - " + aLines + " righe)");
+        if (markers) {
+            afterBorder.setTitle("Dopo (sola lettura con marcatori - " + aLines + " righe)");
+        } else if (currentHasStagedEdits) {
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + aLines + " righe)");
+        } else {
+            afterBorder.setTitle("Dopo (corretto - modificabile - " + aLines + " righe)");
+        }
         leftScroll.repaint();
         rightScroll.repaint();
 
@@ -707,7 +752,7 @@ public class TextPreviewPanel extends JPanel {
         } finally {
             updatingDocument = false;
             dirty = false;
-            btnUndo.setEnabled(false);
+            btnUndo.setEnabled(canUndoStagedCurrent());
             btnSaveEdits.setEnabled(false);
         }
     }
@@ -717,7 +762,7 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         dirty = true;
-        btnUndo.setEnabled(!undoStack.isEmpty());
+        btnUndo.setEnabled(canUndo());
         btnSaveEdits.setEnabled(saveHandler != null && !eventSpans.isEmpty());
         chkMarkers.setEnabled(false);
         chkShowChords.setEnabled(false);
@@ -783,24 +828,23 @@ public class TextPreviewPanel extends JPanel {
         return -1;
     }
 
+    private static int shiftPosForRemove(int pos, int rStart, int rEnd) {
+        if (pos <= rStart) {
+            return pos;
+        }
+        if (pos >= rEnd) {
+            return pos - (rEnd - rStart);
+        }
+        return rStart;
+    }
+
     private void adjustSpansForRemove(int offset, int length) {
         int rStart = offset;
         int rEnd = offset + length;
         for (int i = 0; i < eventSpans.size(); i++) {
             EventSpan span = eventSpans.get(i);
-            if (span.start >= rEnd) {
-                span.start -= length;
-                span.end -= length;
-            } else if (span.end > rStart) {
-                int overlap = Math.min(span.end, rEnd) - Math.max(span.start, rStart);
-                if (span.start > rStart) {
-                    span.start = rStart;
-                }
-                span.end -= overlap;
-                if (span.end < span.start) {
-                    span.end = span.start;
-                }
-            }
+            span.start = shiftPosForRemove(span.start, rStart, rEnd);
+            span.end = shiftPosForRemove(span.end, rStart, rEnd);
         }
     }
 
@@ -881,7 +925,21 @@ public class TextPreviewPanel extends JPanel {
             EventSpan prev = eventSpans.get(idx - 1);
             prev.end = cur.end;
             if (!cur.isInserted && cur.event != null) {
-                removedEventKeys.add(Long.valueOf(cur.event.key()));
+                long curKey = cur.event.key();
+                boolean stillReferenced = (!prev.isInserted && prev.event != null && prev.event.key() == curKey);
+                if (!stillReferenced) {
+                    for (int k = 0; k < eventSpans.size(); k++) {
+                        if (k == idx) continue;
+                        EventSpan other = eventSpans.get(k);
+                        if (!other.isInserted && other.event != null && other.event.key() == curKey) {
+                            stillReferenced = true;
+                            break;
+                        }
+                    }
+                }
+                if (!stillReferenced) {
+                    removedEventKeys.add(Long.valueOf(curKey));
+                }
             }
             eventSpans.remove(idx);
             lastRemovedOffset = -1;
@@ -896,7 +954,7 @@ public class TextPreviewPanel extends JPanel {
             long nextTick = cur.tick;
             for (int j = idx + 1; j < eventSpans.size(); j++) {
                 EventSpan nxt = eventSpans.get(j);
-                if (nxt.trackIndex == cur.trackIndex && nxt.tick > cur.tick) {
+                if (nxt.trackIndex == cur.trackIndex) {
                     nextTick = nxt.tick;
                     break;
                 }
@@ -961,10 +1019,17 @@ public class TextPreviewPanel extends JPanel {
         return count > 0 ? (count - 1) : -1;
     }
 
-    private void triggerSave() {
+    public boolean applyPendingEdits() {
+        if (!dirty) {
+            return true;
+        }
+        return triggerSave();
+    }
+
+    private boolean triggerSave() {
         if (currentFile == null || currentPreview == null || currentPreview.baseAfterBytes == null
                 || saveHandler == null || eventSpans.isEmpty()) {
-            return;
+            return false;
         }
         StyledDocument doc = afterPane.getStyledDocument();
         int docLen = doc.getLength();
@@ -972,42 +1037,104 @@ public class TextPreviewPanel extends JPanel {
         try {
             fullText = doc.getText(0, docLen);
         } catch (BadLocationException e) {
-            return;
+            return false;
         }
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
         List<MidiFixer.InsertedEvent> insertedEvents = new ArrayList<MidiFixer.InsertedEvent>();
+        Map<Long, List<long[]>> wbHighlightsOverride = new LinkedHashMap<Long, List<long[]>>();
         int count = eventSpans.size();
         int insertOrder = 0;
         try {
             Map<Long, StringBuilder> groupedText = new LinkedHashMap<Long, StringBuilder>();
             Map<Long, StringBuilder> groupedOrig = new LinkedHashMap<Long, StringBuilder>();
+            Map<Long, Boolean> groupedIsWordBox = new LinkedHashMap<Long, Boolean>();
+            Map<Long, List<String>> groupedWbSegs = new LinkedHashMap<Long, List<String>>();
+            Map<Long, List<Long>> groupedWbTicks = new LinkedHashMap<Long, List<Long>>();
+            Map<Long, List<String>> groupedWbOrigSegs = new LinkedHashMap<Long, List<String>>();
+            Map<Long, List<Long>> groupedWbOrigTicks = new LinkedHashMap<Long, List<Long>>();
+            Map<Long, Boolean> groupedWbHasInserted = new LinkedHashMap<Long, Boolean>();
+
             for (int i = 0; i < count; i++) {
                 EventSpan span = eventSpans.get(i);
                 int s = Math.max(0, Math.min(span.start, docLen));
                 int e = Math.max(s, Math.min(span.end, docLen));
                 String seg = (s < e) ? fullText.substring(s, e) : "";
-                if (span.isInserted) {
+                boolean isWbInserted = span.isInserted
+                        && span.metaType == MidiFixer.META_WORDBOX
+                        && span.anchorEventIndex >= 0;
+                if (span.isInserted && !isWbInserted) {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     insertedEvents.add(new MidiFixer.InsertedEvent(
                             span.trackIndex, span.tick, span.metaType, encoded, insertOrder++, span.anchorEventIndex));
                 } else {
-                    Long key = Long.valueOf(span.event.key());
+                    Long key = isWbInserted
+                            ? Long.valueOf((((long) span.trackIndex) << 32) | (span.anchorEventIndex & 0xFFFFFFFFL))
+                            : Long.valueOf(span.event.key());
+                    boolean isWb = isWbInserted
+                            || (span.event != null && span.event.metaType == MidiFixer.META_WORDBOX && !span.event.chord);
                     StringBuilder cur = groupedText.get(key);
                     if (cur == null) {
                         cur = new StringBuilder();
                         groupedText.put(key, cur);
                         groupedOrig.put(key, new StringBuilder());
+                        groupedIsWordBox.put(key, Boolean.valueOf(isWb));
+                        if (isWb) {
+                            groupedWbSegs.put(key, new ArrayList<String>());
+                            groupedWbTicks.put(key, new ArrayList<Long>());
+                            groupedWbOrigSegs.put(key, new ArrayList<String>());
+                            groupedWbOrigTicks.put(key, new ArrayList<Long>());
+                            groupedWbHasInserted.put(key, Boolean.FALSE);
+                        }
                     }
                     cur.append(seg);
-                    groupedOrig.get(key).append(span.originalText);
+                    if (!isWbInserted) {
+                        groupedOrig.get(key).append(span.originalText);
+                    } else {
+                        groupedWbHasInserted.put(key, Boolean.TRUE);
+                    }
+                    if (isWb) {
+                        groupedWbSegs.get(key).add(seg);
+                        groupedWbTicks.get(key).add(Long.valueOf(span.tick));
+                        if (!isWbInserted) {
+                            groupedWbOrigSegs.get(key).add(span.originalText);
+                            groupedWbOrigTicks.get(key).add(Long.valueOf(span.tick));
+                        }
+                    }
                 }
             }
+            Map<Long, StringBuilder> origByKey = new LinkedHashMap<Long, StringBuilder>();
+            boolean showChords = chkShowChords.isSelected();
+            for (MidiFixer.PreviewEvent ev : currentPreview.afterEvents) {
+                if (ev.chord && !showChords) {
+                    continue;
+                }
+                Long k = Long.valueOf(ev.key());
+                StringBuilder ob = origByKey.get(k);
+                if (ob == null) {
+                    ob = new StringBuilder();
+                    origByKey.put(k, ob);
+                }
+                ob.append(MidiFixer.renderEventPayload(ev.payload, false));
+            }
             for (Map.Entry<Long, StringBuilder> entry : groupedText.entrySet()) {
+                Long key = entry.getKey();
                 String combined = entry.getValue().toString();
-                String origCombined = groupedOrig.get(entry.getKey()).toString();
-                if (!combined.equals(origCombined)) {
-                    overrides.put(entry.getKey(), MidiFixer.encodeEditedText(combined));
+                StringBuilder fullOrig = origByKey.get(key);
+                String origCombined = (fullOrig != null) ? fullOrig.toString() : groupedOrig.get(key).toString();
+                boolean textChanged = !combined.equals(origCombined);
+                if (textChanged) {
+                    overrides.put(key, MidiFixer.encodeEditedText(combined));
+                }
+                if (Boolean.TRUE.equals(groupedIsWordBox.get(key))) {
+                    List<long[]> newHl = buildWordBoxHighlights(groupedWbSegs.get(key), groupedWbTicks.get(key));
+                    List<long[]> origHl = buildWordBoxHighlights(groupedWbOrigSegs.get(key), groupedWbOrigTicks.get(key));
+                    boolean hlChanged = Boolean.TRUE.equals(groupedWbHasInserted.get(key))
+                            || textChanged
+                            || !highlightsEqual(newHl, origHl);
+                    if (hlChanged && !newHl.isEmpty()) {
+                        wbHighlightsOverride.put(key, newHl);
+                    }
                 }
             }
         } catch (IllegalArgumentException ex) {
@@ -1015,18 +1142,78 @@ public class TextPreviewPanel extends JPanel {
                     ex.getMessage(),
                     "Caratteri non supportati",
                     JOptionPane.ERROR_MESSAGE);
-            return;
+            return false;
         }
 
         byte[] editedBytes = MidiFixer.applyEditedEvents(
-                currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents);
+                currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents, wbHighlightsOverride);
         if (saveHandler.onSaveEditedMidi(currentFile, editedBytes)) {
             undoStack.clear();
             dirty = false;
-            btnUndo.setEnabled(false);
+            btnUndo.setEnabled(canUndoStagedCurrent());
             btnSaveEdits.setEnabled(false);
             chkMarkers.setEnabled(true);
             chkShowChords.setEnabled(true);
+            return true;
         }
+        return false;
+    }
+
+    private static List<long[]> buildWordBoxHighlights(List<String> segs, List<Long> ticks) {
+        List<long[]> result = new ArrayList<long[]>();
+        if (segs == null || ticks == null || segs.isEmpty()) {
+            return result;
+        }
+        StringBuilder all = new StringBuilder();
+        for (String seg : segs) {
+            all.append(seg);
+        }
+        int totalEncoded = MidiFixer.encodeEditedText(all.toString()).length;
+        int visibleTotal = MidiFixer.encodeEditedText(stripTrailingNewlines(all.toString())).length;
+        int cum = 0;
+        for (int i = 0; i < segs.size(); i++) {
+            int segLen = MidiFixer.encodeEditedText(segs.get(i)).length;
+            int prevVis = Math.min(cum, visibleTotal);
+            cum += segLen;
+            int nextVis = Math.min(cum, visibleTotal);
+            if (nextVis > prevVis) {
+                result.add(new long[]{ticks.get(i).longValue(), Math.min(126, nextVis)});
+            }
+        }
+        if (totalEncoded == 0) {
+            result.clear();
+        }
+        return result;
+    }
+
+    private static String stripTrailingNewlines(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == '\n' || c == '\r') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return (end == s.length()) ? s : s.substring(0, end);
+    }
+
+    private static boolean highlightsEqual(List<long[]> a, List<long[]> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i)[0] != b.get(i)[0] || a.get(i)[1] != b.get(i)[1]) {
+                return false;
+            }
+        }
+        return true;
     }
 }

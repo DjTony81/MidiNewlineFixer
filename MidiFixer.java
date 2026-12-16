@@ -4584,6 +4584,42 @@ public final class MidiFixer {
                 resolvedIn, wbOnlyQ);
     }
 
+    public static PreviewData buildPreviewWithStagedAfter(byte[] originalData, byte[] stagedAfterData, Options options) {
+        if (stagedAfterData == null) {
+            return buildPreview(originalData, options);
+        }
+        PreviewData origPrev = buildPreview(originalData, options);
+        if (!origPrev.fixResult.validMidi) {
+            return origPrev;
+        }
+        TrackSourceInfo stagedSrc = detectFileSources(stagedAfterData);
+        Options afterOpts = options.copy();
+        afterOpts.inputSource = InputLyricSource.AUTO;
+        InputLyricSource resolvedAfterIn = resolveInputSource(afterOpts, stagedSrc);
+        if (resolvedAfterIn != null) {
+            afterOpts.inputSource = resolvedAfterIn;
+            if (resolvedAfterIn == InputLyricSource.TEXT || resolvedAfterIn == InputLyricSource.SOFT_KARAOKE) {
+                afterOpts.fixText = true;
+            } else if (resolvedAfterIn != InputLyricSource.WORDBOX) {
+                afterOpts.fixLyric = true;
+            }
+        }
+        List<PreviewEvent> afterEvents = extractTimedTextEvents(stagedAfterData, afterOpts);
+        String afterText = renderPreviewEvents(afterEvents, false, false);
+        String afterMarkers = renderPreviewEvents(afterEvents, true, false);
+        int chords = 0;
+        for (PreviewEvent ev : afterEvents) {
+            if (ev.chord) {
+                chords++;
+            }
+        }
+        boolean wbOnlyQ = stagedSrc.hasAnyWordBox && !stagedSrc.hasValidWordBox;
+        return new PreviewData(origPrev.fixResult, stagedAfterData, origPrev.beforeEvents, afterEvents,
+                origPrev.beforeText, afterText, origPrev.beforeMarkers, afterMarkers,
+                origPrev.beforeLines, countLines(afterText), afterEvents.size(), chords,
+                resolvedAfterIn != null ? resolvedAfterIn : origPrev.detectedSource, wbOnlyQ);
+    }
+
     public static byte[] encodeEditedText(String text) {
         if (text == null || text.isEmpty()) {
             return new byte[0];
@@ -4627,27 +4663,40 @@ public final class MidiFixer {
     }
 
     public static byte[] applyEditedEvents(byte[] data, Map<Long, byte[]> payloadOverrides) {
-        return applyEditedEvents(data, payloadOverrides, null, null);
+        return applyEditedEvents(data, payloadOverrides, null, null, null);
     }
 
     public static byte[] applyEditedEvents(byte[] data,
                                            Map<Long, byte[]> payloadOverrides,
                                            Set<Long> removedEventKeys,
                                            List<InsertedEvent> insertedEvents) {
+        return applyEditedEvents(data, payloadOverrides, removedEventKeys, insertedEvents, null);
+    }
+
+    public static byte[] applyEditedEvents(byte[] data,
+                                           Map<Long, byte[]> payloadOverrides,
+                                           Set<Long> removedEventKeys,
+                                           List<InsertedEvent> insertedEvents,
+                                           Map<Long, List<long[]>> wordBoxHighlightsOverride) {
         boolean hasOverrides = payloadOverrides != null && !payloadOverrides.isEmpty();
         boolean hasRemovals = removedEventKeys != null && !removedEventKeys.isEmpty();
         boolean hasInsertions = insertedEvents != null && !insertedEvents.isEmpty();
-        if (data == null || data.length < 14 || (!hasOverrides && !hasRemovals && !hasInsertions)) {
+        boolean hasWbHighlights = wordBoxHighlightsOverride != null && !wordBoxHighlightsOverride.isEmpty();
+        if (data == null || data.length < 14
+                || (!hasOverrides && !hasRemovals && !hasInsertions && !hasWbHighlights)) {
             return data;
         }
         Map<Long, byte[]> ov = hasOverrides ? payloadOverrides : Collections.<Long, byte[]>emptyMap();
         Set<Long> rem = hasRemovals ? removedEventKeys : Collections.<Long>emptySet();
         List<InsertedEvent> ins = hasInsertions ? insertedEvents : Collections.<InsertedEvent>emptyList();
+        Map<Long, List<long[]>> wbHl = hasWbHighlights
+                ? wordBoxHighlightsOverride
+                : Collections.<Long, List<long[]>>emptyMap();
         if (matchesAscii(data, 0, "RIFF") && data.length >= 20 && matchesAscii(data, 8, "RMID")) {
-            return applyEditedRiffMidi(data, ov, rem, ins);
+            return applyEditedRiffMidi(data, ov, rem, ins, wbHl);
         }
         if (matchesAscii(data, 0, "MThd")) {
-            return applyEditedSmf(data, ov, rem, ins);
+            return applyEditedSmf(data, ov, rem, ins, wbHl);
         }
         return data;
     }
@@ -4655,7 +4704,8 @@ public final class MidiFixer {
     private static byte[] applyEditedRiffMidi(byte[] data,
                                               Map<Long, byte[]> payloadOverrides,
                                               Set<Long> removedEventKeys,
-                                              List<InsertedEvent> insertedEvents) {
+                                              List<InsertedEvent> insertedEvents,
+                                              Map<Long, List<long[]>> wordBoxHighlightsOverride) {
         long riffSize = readUInt32LE(data, 4);
         int riffEnd = (int) Math.min(data.length, 8L + riffSize);
         ByteArrayOutputStream riffBody = new ByteArrayOutputStream(data.length);
@@ -4676,7 +4726,8 @@ public final class MidiFixer {
 
             if (isData && chunkLen >= 14 && matchesAscii(data, payloadStart, "MThd")) {
                 byte[] inner = Arrays.copyOfRange(data, payloadStart, payloadStart + chunkLen);
-                byte[] edited = applyEditedSmf(inner, payloadOverrides, removedEventKeys, insertedEvents);
+                byte[] edited = applyEditedSmf(inner, payloadOverrides, removedEventKeys,
+                        insertedEvents, wordBoxHighlightsOverride);
                 riffBody.write(data, pos, 4); // "data"
                 writeUInt32LE(riffBody, edited.length);
                 riffBody.write(edited, 0, edited.length);
@@ -4706,7 +4757,8 @@ public final class MidiFixer {
     private static byte[] applyEditedSmf(byte[] data,
                                          Map<Long, byte[]> payloadOverrides,
                                          Set<Long> removedEventKeys,
-                                         List<InsertedEvent> insertedEvents) {
+                                         List<InsertedEvent> insertedEvents,
+                                         Map<Long, List<long[]>> wordBoxHighlightsOverride) {
         long headerLen = readUInt32BE(data, 4);
         if (headerLen < 6 || 8L + headerLen > data.length) {
             return data;
@@ -4728,7 +4780,7 @@ public final class MidiFixer {
             int payloadStart = pos + 8;
             if (isMTrk) {
                 byte[] rewritten = applyEditedTrack(data, payloadStart, payloadStart + chunkLen,
-                        trackIndex, payloadOverrides, removedEventKeys, insertedEvents);
+                        trackIndex, payloadOverrides, removedEventKeys, insertedEvents, wordBoxHighlightsOverride);
                 out.write(data, pos, 4); // "MTrk"
                 writeUInt32BE(out, rewritten.length);
                 out.write(rewritten, 0, rewritten.length);
@@ -4757,13 +4809,16 @@ public final class MidiFixer {
         int insertedAnchorIndex = -1;
         boolean removed;
         boolean hasPairedWbSync;
+        boolean isWbSync;
+        boolean isWbCcResetOrUnhighlight;
     }
 
     private static byte[] applyEditedTrack(byte[] data, int start, int end,
                                            int trackIndex,
                                            Map<Long, byte[]> payloadOverrides,
                                            Set<Long> removedEventKeys,
-                                           List<InsertedEvent> insertedEvents) {
+                                           List<InsertedEvent> insertedEvents,
+                                           Map<Long, List<long[]>> wordBoxHighlightsOverride) {
         List<InsertedEvent> trackInserts = new ArrayList<InsertedEvent>();
         for (InsertedEvent ie : insertedEvents) {
             if (ie.trackIndex == trackIndex) {
@@ -4787,7 +4842,13 @@ public final class MidiFixer {
         int unparsedStart = -1;
         boolean trackHasWbSync = false;
         EditTrackEvent lastWbLyric = null;
+        Long lastWbLyricKey = null;
         long lastWbLyricTick = -1;
+        java.util.ArrayDeque<Long> wbLineQueue = new java.util.ArrayDeque<Long>();
+        boolean wbSawSync = false;
+        Long activeWbLineKey = null;
+        Map<Long, EditTrackEvent> wbAnchorEvent = new HashMap<Long, EditTrackEvent>();
+        Set<Long> removedWbLineKeys = new java.util.HashSet<Long>();
 
         while (pos < end) {
             int eventStart = pos;
@@ -4854,36 +4915,81 @@ public final class MidiFixer {
                     ev.metaType = META_WORDBOX;
                     ev.wbCmd = data[payloadStart + 4] & 0xFF;
                     long key = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
-                    if (removedEventKeys.contains(Long.valueOf(key))) {
-                        ev.removed = true;
-                        modified = true;
-                    } else {
-                        byte[] replacement = payloadOverrides.get(Long.valueOf(key));
-                        if (replacement != null) {
-                            ev.isMetaEdit = true;
-                            ev.payload = replacement;
-                            modified = true;
-                        } else {
-                            ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                    Long keyObj = Long.valueOf(key);
+                    byte[] origWbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
+                    boolean origVisible = origWbText.length > 0 && !isOnlyQuestionMarks(origWbText) && hasVisibleText(origWbText);
+                    if (origVisible) {
+                        wbLineQueue.addLast(keyObj);
+                        if (!wbSawSync) {
+                            activeWbLineKey = keyObj;
+                            wbAnchorEvent.put(keyObj, ev);
                         }
                     }
+                    byte[] replacement = payloadOverrides.get(keyObj);
+                    if (removedEventKeys.contains(keyObj) || (replacement != null && !hasVisibleText(replacement))) {
+                        ev.removed = true;
+                        modified = true;
+                        if (origVisible) {
+                            removedWbLineKeys.add(keyObj);
+                        }
+                    } else if (replacement != null) {
+                        ev.isMetaEdit = true;
+                        ev.payload = replacement;
+                        modified = true;
+                    } else {
+                        ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                    }
                     lastWbLyric = ev;
+                    lastWbLyricKey = keyObj;
                     lastWbLyricTick = absTick;
                 } else if (b == 0xF0 && isWordBoxSyncSysEx(data, payloadStart, payloadLen)) {
                     trackHasWbSync = true;
-                    if (lastWbLyric != null && absTick == lastWbLyricTick) {
+                    wbSawSync = true;
+                    ev.isWbSync = true;
+                    if (!wbLineQueue.isEmpty()) {
+                        activeWbLineKey = wbLineQueue.removeFirst();
+                    } else {
+                        activeWbLineKey = null;
+                    }
+                    boolean lineRemoved = (activeWbLineKey != null && removedWbLineKeys.contains(activeWbLineKey));
+                    if (lineRemoved) {
+                        ev.removed = true;
+                        modified = true;
+                        if (!events.isEmpty()) {
+                            EditTrackEvent prevEv = events.get(events.size() - 1);
+                            if (!prevEv.removed && prevEv.tick == absTick && prevEv.isWbCcResetOrUnhighlight
+                                    && prevEv.rawBody != null && prevEv.rawBody.length >= 2
+                                    && (prevEv.rawBody[prevEv.rawBody.length - 1] & 0xFF) == 0) {
+                                prevEv.removed = true;
+                            }
+                        }
+                        lastWbLyric = null;
+                        lastWbLyricKey = null;
+                    } else if (lastWbLyric != null && absTick == lastWbLyricTick
+                            && lastWbLyricKey != null && lastWbLyricKey.equals(activeWbLineKey)) {
                         if (lastWbLyric.removed) {
                             ev.removed = true;
                             modified = true;
                         } else {
                             lastWbLyric.hasPairedWbSync = true;
                             ev.removed = true;
+                            if (activeWbLineKey != null) {
+                                wbAnchorEvent.put(activeWbLineKey, lastWbLyric);
+                            }
                         }
                         lastWbLyric = null;
+                        lastWbLyricKey = null;
                     } else {
                         ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                        if (activeWbLineKey != null) {
+                            wbAnchorEvent.put(activeWbLineKey, ev);
+                        }
+                        lastWbLyric = null;
+                        lastWbLyricKey = null;
                     }
                 } else {
+                    lastWbLyric = null;
+                    lastWbLyricKey = null;
                     ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                 }
                 events.add(ev);
@@ -4897,11 +5003,29 @@ public final class MidiFixer {
                     unparsedStart = eventStart;
                     break;
                 }
+                lastWbLyric = null;
+                lastWbLyricKey = null;
+                if (b == 0xB0 && dataBytes == 2 && (data[pos + 1] & 0xFF) == 0x1F) {
+                    int val = data[pos + 2] & 0xFF;
+                    if (val == 0 || val == 127) {
+                        ev.isWbCcResetOrUnhighlight = true;
+                        if (val == 127) {
+                            activeWbLineKey = null;
+                        }
+                    } else if (val >= 1 && val <= 126 && activeWbLineKey != null
+                            && (wordBoxHighlightsOverride.containsKey(activeWbLineKey)
+                                || removedWbLineKeys.contains(activeWbLineKey))) {
+                        ev.removed = true;
+                        modified = true;
+                    }
+                }
                 ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                 events.add(ev);
                 pos = nextPos;
                 eventIndex++;
             } else if (b < 0x80) {
+                lastWbLyric = null;
+                lastWbLyricKey = null;
                 if (runningStatus < 0x80 || runningStatus > 0xEF) {
                     unparsedStart = eventStart;
                     break;
@@ -4911,6 +5035,20 @@ public final class MidiFixer {
                 if (nextPos > end) {
                     unparsedStart = eventStart;
                     break;
+                }
+                if (runningStatus == 0xB0 && dataBytes == 2 && (data[pos] & 0xFF) == 0x1F) {
+                    int val = data[pos + 1] & 0xFF;
+                    if (val == 0 || val == 127) {
+                        ev.isWbCcResetOrUnhighlight = true;
+                        if (val == 127) {
+                            activeWbLineKey = null;
+                        }
+                    } else if (val >= 1 && val <= 126 && activeWbLineKey != null
+                            && (wordBoxHighlightsOverride.containsKey(activeWbLineKey)
+                                || removedWbLineKeys.contains(activeWbLineKey))) {
+                        ev.removed = true;
+                        modified = true;
+                    }
                 }
                 ev.impliedStatus = runningStatus;
                 ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
@@ -4979,6 +5117,64 @@ public final class MidiFixer {
                     newEv.hasPairedWbSync = true;
                 }
                 events.add(insertAt, newEv);
+            }
+        }
+
+        if (!wordBoxHighlightsOverride.isEmpty()) {
+            long maxTick = events.isEmpty() ? 0L : events.get(events.size() - 1).tick;
+            for (Map.Entry<Long, List<long[]>> entry : wordBoxHighlightsOverride.entrySet()) {
+                long lineKey = entry.getKey().longValue();
+                int keyTrack = (int) (lineKey >>> 32);
+                if (keyTrack != trackIndex) {
+                    continue;
+                }
+                List<long[]> hlList = entry.getValue();
+                if (hlList == null || hlList.isEmpty() || removedWbLineKeys.contains(entry.getKey())) {
+                    continue;
+                }
+                EditTrackEvent anchor = wbAnchorEvent.get(entry.getKey());
+                if (anchor == null) {
+                    continue;
+                }
+                int anchorPos = events.indexOf(anchor);
+                if (anchorPos < 0) {
+                    continue;
+                }
+                List<long[]> sortedHl = new ArrayList<long[]>(hlList);
+                Collections.sort(sortedHl, new Comparator<long[]>() {
+                    @Override
+                    public int compare(long[] a, long[] b) {
+                        return Long.compare(a[0], b[0]);
+                    }
+                });
+                int searchFrom = anchorPos + 1;
+                for (long[] pair : sortedHl) {
+                    long clampedTick = Math.max(anchor.tick, Math.min(pair[0], maxTick));
+                    int endChar = (int) Math.max(1L, Math.min(126L, pair[1]));
+                    EditTrackEvent ccEv = new EditTrackEvent();
+                    ccEv.tick = clampedTick;
+                    ccEv.rawBody = new byte[]{(byte) 0xB0, (byte) 0x1F, (byte) endChar};
+                    int insertAt = events.size();
+                    for (int i = searchFrom; i < events.size(); i++) {
+                        EditTrackEvent cur = events.get(i);
+                        if (cur.isEndOfTrack) {
+                            insertAt = i;
+                            break;
+                        }
+                        if (cur.tick > clampedTick) {
+                            insertAt = i;
+                            break;
+                        }
+                        if (cur.tick == clampedTick && !cur.removed
+                                && (cur.isWbSync || cur.isWbCcResetOrUnhighlight)) {
+                            insertAt = i;
+                            break;
+                        }
+                    }
+                    events.add(insertAt, ccEv);
+                    searchFrom = insertAt + 1;
+                    modified = true;
+                }
             }
         }
 

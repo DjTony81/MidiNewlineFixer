@@ -15,8 +15,12 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.prefs.Preferences;
 import javax.swing.BorderFactory;
@@ -109,6 +113,9 @@ public class MidiNewlineFixer extends JFrame {
     private final JTable resultsTable;
     private final List<CommandLine.FileEntry> rowEntries = new ArrayList<CommandLine.FileEntry>();
     private final TextPreviewPanel previewPanel = new TextPreviewPanel();
+    private static final byte[] STAGED_ORIGINAL_SENTINEL = new byte[0];
+    private final Map<Path, byte[]> stagedEdits = new HashMap<Path, byte[]>();
+    private final Map<Path, Deque<byte[]>> stagedUndoHistory = new HashMap<Path, Deque<byte[]>>();
 
     private static final String PREF_LAST_DIR = "lastDirectory";
     private static final String PREF_LAST_SOURCE = "lastSourcePath";
@@ -269,7 +276,17 @@ public class MidiNewlineFixer extends JFrame {
 
     public MidiNewlineFixer() {
         super(APP_TITLE + " - Fix doppi a capo MIDI/KAR/RMI");
-        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                if (!confirmDiscardPreviewEdits() || !confirmDiscardStagedEdits()) {
+                    return;
+                }
+                dispose();
+                System.exit(0);
+            }
+        });
         setMinimumSize(new Dimension(840, 640));
         setPreferredSize(new Dimension(1020, 760));
 
@@ -466,11 +483,13 @@ public class MidiNewlineFixer extends JFrame {
             }
         });
         btnClear.addActionListener(e -> {
-            if (!confirmDiscardPreviewEdits()) {
+            if (!confirmDiscardPreviewEdits() || !confirmDiscardStagedEdits()) {
                 return;
             }
             tableModel.setRowCount(0);
             rowEntries.clear();
+            stagedEdits.clear();
+            stagedUndoHistory.clear();
             previewedEntry = null;
             previewPanel.clearPreview();
             updateFixButtonLabel();
@@ -601,7 +620,18 @@ public class MidiNewlineFixer extends JFrame {
         };
         spnMaxChars.addChangeListener(spinnerRefreshListener);
         spnGapMs.addChangeListener(spinnerRefreshListener);
-        previewPanel.setSaveHandler(this::saveEditedPreview);
+        previewPanel.setSaveHandler(this::applyEditedPreview);
+        previewPanel.setStagedUndoHandler(new TextPreviewPanel.StagedUndoHandler() {
+            @Override
+            public boolean canUndoStaged(Path file) {
+                return hasStagedUndo(file);
+            }
+
+            @Override
+            public boolean onUndoStaged(Path file) {
+                return undoStagedPreview(file);
+            }
+        });
     }
 
     private void chooseFile() {
@@ -786,16 +816,44 @@ public class MidiNewlineFixer extends JFrame {
 
         final MidiFixer.Options options = buildCurrentOptions(dryRun);
 
-        if (!confirmDiscardPreviewEdits()) {
+        if (!dryRun && previewPanel.hasUnsavedEdits() && previewedEntry != null) {
+            boolean previewIncluded = !fixSelectedOnly;
+            if (fixSelectedOnly) {
+                Path prevNorm = normalizePathKey(previewedEntry.inputFile);
+                for (SelectedRow sr : selectedOnly) {
+                    if (normalizePathKey(sr.entry.inputFile).equals(prevNorm)) {
+                        previewIncluded = true;
+                        break;
+                    }
+                }
+            }
+            if (previewIncluded) {
+                if (!previewPanel.applyPendingEdits()) {
+                    return;
+                }
+            } else if (!confirmDiscardPreviewEdits()) {
+                return;
+            }
+        } else if (!confirmDiscardPreviewEdits()) {
+            return;
+        }
+        if (dryRun && !confirmDiscardStagedEdits()) {
             return;
         }
         if (!fixSelectedOnly) {
             tableModel.setRowCount(0);
             rowEntries.clear();
+            if (dryRun) {
+                stagedEdits.clear();
+                stagedUndoHistory.clear();
+            }
             previewedEntry = null;
             previewPanel.clearPreview();
             updateFixButtonLabel();
         }
+        final Map<Path, byte[]> stagedForRun = dryRun
+                ? java.util.Collections.<Path, byte[]>emptyMap()
+                : new HashMap<Path, byte[]>(stagedEdits);
         setBusy(true);
         progressBar.setIndeterminate(!fixSelectedOnly);
         progressBar.setString(fixSelectedOnly ? "Salvataggio selezionati..." : "Ricerca file...");
@@ -861,26 +919,35 @@ public class MidiNewlineFixer extends JFrame {
                             });
                             continue;
                         }
-                        MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
-                        if (res.validMidi && res.wordBoxQuestionMarks) {
-                            wordBoxQFiles++;
-                        }
-                        if (!res.validMidi) {
-                            errorFiles++;
-                            publish(new RowResult(modelRow, entry, displayPath, "Errore", 0, res.error));
-                        } else if (res.modified()) {
+                        byte[] stagedBytes = (!dryRun) ? stagedForRun.get(normalizePathKey(entry.inputFile)) : null;
+                        if (stagedBytes != null) {
+                            MidiFixer.saveBytesToFile(entry.inputFile, outPath, stagedBytes, false);
                             affectedFiles++;
-                            totalFixes += res.totalFixes();
-                            String status = dryRun ? "Da correggere" : "Corretto";
-                            publish(new RowResult(modelRow, entry, displayPath, status, res.totalFixes(),
-                                    CommandLine.formatDetails(res)));
-                        } else if (res.wordBoxQuestionMarks) {
-                            publish(new RowResult(modelRow, entry, displayPath, "WORDBOX (?)", 0,
-                                    "WORDBOX mascherato con '?' (usa 'Incastra testo WORDBOX...')"
-                                            + (res.riffMidi ? " [RIFF-MIDI]" : "")));
+                            totalFixes++;
+                            publish(new RowResult(modelRow, entry, displayPath, "Corretto", 1,
+                                    "Modifiche applicate salvate su disco"));
                         } else {
-                            publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
-                                    res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
+                            MidiFixer.Result res = MidiFixer.fixFile(entry.inputFile, outPath, options);
+                            if (res.validMidi && res.wordBoxQuestionMarks) {
+                                wordBoxQFiles++;
+                            }
+                            if (!res.validMidi) {
+                                errorFiles++;
+                                publish(new RowResult(modelRow, entry, displayPath, "Errore", 0, res.error));
+                            } else if (res.modified()) {
+                                affectedFiles++;
+                                totalFixes += res.totalFixes();
+                                String status = dryRun ? "Da correggere" : "Corretto";
+                                publish(new RowResult(modelRow, entry, displayPath, status, res.totalFixes(),
+                                        CommandLine.formatDetails(res)));
+                            } else if (res.wordBoxQuestionMarks) {
+                                publish(new RowResult(modelRow, entry, displayPath, "WORDBOX (?)", 0,
+                                        "WORDBOX mascherato con '?' (usa 'Incastra testo WORDBOX...')"
+                                                + (res.riffMidi ? " [RIFF-MIDI]" : "")));
+                            } else {
+                                publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
+                                        res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
+                            }
                         }
                     } catch (IOException e) {
                         errorFiles++;
@@ -900,6 +967,11 @@ public class MidiNewlineFixer extends JFrame {
             @Override
             protected void process(List<RowResult> chunks) {
                 for (RowResult r : chunks) {
+                    if (!dryRun && !"Errore".equals(r.status) && r.entry != null) {
+                        Path norm = normalizePathKey(r.entry.inputFile);
+                        stagedEdits.remove(norm);
+                        stagedUndoHistory.remove(norm);
+                    }
                     if (r.modelRow >= 0 && r.modelRow < tableModel.getRowCount()) {
                         tableModel.setValueAt(r.status, r.modelRow, 1);
                         tableModel.setValueAt(Integer.valueOf(r.fixes), r.modelRow, 2);
@@ -995,34 +1067,97 @@ public class MidiNewlineFixer extends JFrame {
         return options;
     }
 
-    private boolean saveEditedPreview(Path file, byte[] editedMidiBytes) {
+    private static Path normalizePathKey(Path p) {
+        return p.toAbsolutePath().normalize();
+    }
+
+    private boolean hasStagedUndo(Path file) {
+        if (file == null) {
+            return false;
+        }
+        Deque<byte[]> hist = stagedUndoHistory.get(normalizePathKey(file));
+        return hist != null && !hist.isEmpty();
+    }
+
+    private boolean applyEditedPreview(Path file, byte[] editedMidiBytes) {
         if (busy || file == null || editedMidiBytes == null) {
             return false;
         }
-        String outText = outputDirField.getText().trim();
-        Path outDir = outText.isEmpty() ? null : Paths.get(outText);
-        CommandLine.FileEntry entry = (previewedEntry != null && file.equals(previewedEntry.inputFile))
+        Path norm = normalizePathKey(file);
+        Deque<byte[]> hist = stagedUndoHistory.get(norm);
+        if (hist == null) {
+            hist = new ArrayDeque<byte[]>();
+            stagedUndoHistory.put(norm, hist);
+        }
+        byte[] prev = stagedEdits.get(norm);
+        hist.push(prev != null ? prev : STAGED_ORIGINAL_SENTINEL);
+        stagedEdits.put(norm, editedMidiBytes);
+
+        for (int i = 0; i < rowEntries.size() && i < tableModel.getRowCount(); i++) {
+            if (normalizePathKey(rowEntries.get(i).inputFile).equals(norm)) {
+                tableModel.setValueAt("Modificato", i, 1);
+                tableModel.setValueAt("Modifiche applicate (clicca Correggi per salvare)", i, 3);
+                break;
+            }
+        }
+        String name = (file.getFileName() != null) ? file.getFileName().toString() : file.toString();
+        statusLabel.setText("Modifiche applicate in memoria per: " + name
+                + " — clicca 'Correggi' per salvare su disco (oppure 'Undo' per annullare).");
+        CommandLine.FileEntry entry = (previewedEntry != null && normalizePathKey(previewedEntry.inputFile).equals(norm))
                 ? previewedEntry
                 : new CommandLine.FileEntry(file, null);
-        Path outPath = entry.resolveOutput(outDir);
-        try {
-            MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, false);
-            Path savedTarget = (outPath != null) ? outPath : file;
-            statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
+        updatePreview(entry, true);
+        return true;
+    }
+
+    private boolean undoStagedPreview(Path file) {
+        if (busy || file == null) {
+            return false;
+        }
+        Path norm = normalizePathKey(file);
+        Deque<byte[]> hist = stagedUndoHistory.get(norm);
+        if (hist == null || hist.isEmpty()) {
+            return false;
+        }
+        byte[] prev = hist.pop();
+        if (prev == STAGED_ORIGINAL_SENTINEL) {
+            stagedEdits.remove(norm);
+            if (hist.isEmpty()) {
+                stagedUndoHistory.remove(norm);
+            }
             for (int i = 0; i < rowEntries.size() && i < tableModel.getRowCount(); i++) {
-                if (rowEntries.get(i).inputFile.equals(file)) {
-                    tableModel.setValueAt("Corretto", i, 1);
+                if (normalizePathKey(rowEntries.get(i).inputFile).equals(norm)) {
+                    tableModel.setValueAt("Da correggere", i, 1);
+                    tableModel.setValueAt("Modifiche annullate (ripristinato originale)", i, 3);
                     break;
                 }
             }
-            updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir), true);
-            return true;
-        } catch (IOException ex) {
-            JOptionPane.showMessageDialog(this,
-                    "Errore durante il salvataggio: " + ex.getMessage(),
-                    APP_TITLE, JOptionPane.ERROR_MESSAGE);
-            return false;
+            statusLabel.setText("Undo: ripristinato il testo originale del file.");
+        } else {
+            stagedEdits.put(norm, prev);
+            statusLabel.setText("Undo: ripristinata la versione applicata precedente.");
         }
+        CommandLine.FileEntry entry = (previewedEntry != null && normalizePathKey(previewedEntry.inputFile).equals(norm))
+                ? previewedEntry
+                : new CommandLine.FileEntry(file, null);
+        updatePreview(entry, true);
+        return true;
+    }
+
+    private boolean confirmDiscardStagedEdits() {
+        if (stagedEdits.isEmpty()) {
+            return true;
+        }
+        int n = stagedEdits.size();
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                "Ci sono modifiche applicate ma non ancora salvate su disco per "
+                        + (n == 1 ? "1 file" : (n + " file"))
+                        + ".\nVuoi scartarle?",
+                APP_TITLE,
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
+        return choice == JOptionPane.YES_OPTION;
     }
 
     private void previewSelectedRow() {
@@ -1081,12 +1216,15 @@ public class MidiNewlineFixer extends JFrame {
         MidiFixer.Options options = buildCurrentOptions(true);
         try {
             byte[] data = java.nio.file.Files.readAllBytes(file);
-            MidiFixer.PreviewData preview = MidiFixer.buildPreview(data, options);
+            byte[] staged = stagedEdits.get(normalizePathKey(file));
+            MidiFixer.PreviewData preview = (staged != null)
+                    ? MidiFixer.buildPreviewWithStagedAfter(data, staged, options)
+                    : MidiFixer.buildPreview(data, options);
             if (!preview.fixResult.validMidi) {
                 previewPanel.showError(file, "File non valido: " + preview.fixResult.error);
                 return;
             }
-            previewPanel.showPreview(file, preview);
+            previewPanel.showPreview(file, preview, staged != null);
         } catch (IOException ex) {
             previewPanel.showError(file, "Errore lettura file: " + ex.getMessage());
         }
@@ -1120,6 +1258,7 @@ public class MidiNewlineFixer extends JFrame {
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {
         private static final Color COLOR_FIXED = new Color(0, 128, 0);
+        private static final Color COLOR_MODIFIED = new Color(0, 95, 190);
         private static final Color COLOR_PENDING = new Color(180, 95, 0);
         private static final Color COLOR_WORDBOX_Q = new Color(140, 0, 180);
         private static final Color COLOR_ERROR = new Color(190, 0, 0);
@@ -1133,6 +1272,8 @@ public class MidiNewlineFixer extends JFrame {
                 String s = value.toString();
                 if ("Corretto".equals(s)) {
                     c.setForeground(COLOR_FIXED);
+                } else if ("Modificato".equals(s)) {
+                    c.setForeground(COLOR_MODIFIED);
                 } else if ("Da correggere".equals(s)) {
                     c.setForeground(COLOR_PENDING);
                 } else if ("WORDBOX (?)".equals(s)) {
