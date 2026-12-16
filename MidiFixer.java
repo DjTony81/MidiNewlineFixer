@@ -1263,14 +1263,29 @@ public final class MidiFixer {
         }
     }
 
+    private static final class WbPendingLine {
+        final long lineTick;
+        final byte[] pay;
+        final List<Long> sylTicks;
+        final List<Integer> sylCharEnds;
+
+        WbPendingLine(long lineTick, byte[] pay, List<Long> sylTicks, List<Integer> sylCharEnds) {
+            this.lineTick = lineTick;
+            this.pay = pay;
+            this.sylTicks = sylTicks;
+            this.sylCharEnds = sylCharEnds;
+        }
+    }
+
     private static byte[] convertMetaLyricsToWordBox(byte[] trackBytes, int sourceMetaType) {
         List<TimedRawEvent> outEvents = new ArrayList<TimedRawEvent>();
+        List<WbPendingLine> wbLines = new ArrayList<WbPendingLine>();
         int pos = 0;
         int end = trackBytes.length;
         int runningStatus = 0;
         long absTick = 0;
         int seq = 0;
-        int wbSlot = 0;
+        boolean hasWbInitHeader = false;
 
         ByteArrayOutputStream curLine = new ByteArrayOutputStream();
         List<Long> lineSyllableTicks = new ArrayList<Long>();
@@ -1302,8 +1317,8 @@ public final class MidiFixer {
                 int nextPos = payloadStart + payloadLen;
                 if (metaType == 0x2F) {
                     if (curLine.size() > 0) {
-                        seq = flushWordBoxLine(outEvents, curLine, curLineTick,
-                                lineSyllableTicks, lineSyllableCharEnds, wbSlot++, false, seq);
+                        collectWordBoxLine(wbLines, curLine, curLineTick,
+                                lineSyllableTicks, lineSyllableCharEnds, false);
                         curLineTick = -1L;
                     }
                     outEvents.add(new TimedRawEvent(absTick, Integer.MAX_VALUE,
@@ -1332,8 +1347,8 @@ public final class MidiFixer {
                                     lineSyllableCharEnds.add(Integer.valueOf(curLine.size()));
                                 }
                                 if (curLine.size() > 0) {
-                                    seq = flushWordBoxLine(outEvents, curLine, curLineTick,
-                                            lineSyllableTicks, lineSyllableCharEnds, wbSlot++, true, seq);
+                                    collectWordBoxLine(wbLines, curLine, curLineTick,
+                                            lineSyllableTicks, lineSyllableCharEnds, true);
                                     curLineTick = -1L;
                                 }
                                 sylStartLen = 0;
@@ -1364,9 +1379,13 @@ public final class MidiFixer {
                 int payloadLen = (int) lenRes.value;
                 int nextPos = payloadStart + payloadLen;
                 if (b == 0xF0 && isWordBoxSyncSysEx(trackBytes, payloadStart, payloadLen)) {
-                    // Regenerated cleanly per line in flushWordBoxLine
+                    // Regenerated cleanly per line
                     pos = nextPos;
                     continue;
+                }
+                if (b == 0xF0 && isWordBoxControlSysEx(trackBytes, payloadStart, payloadLen)
+                        && payloadLen >= 5 && (trackBytes[payloadStart + 4] & 0xFF) == 0x00) {
+                    hasWbInitHeader = true;
                 }
                 outEvents.add(new TimedRawEvent(absTick, seq++, Arrays.copyOfRange(trackBytes, pos, nextPos)));
                 pos = nextPos;
@@ -1416,8 +1435,57 @@ public final class MidiFixer {
             }
         }
         if (curLine.size() > 0) {
-            flushWordBoxLine(outEvents, curLine, curLineTick,
-                    lineSyllableTicks, lineSyllableCharEnds, wbSlot++, false, seq);
+            collectWordBoxLine(wbLines, curLine, curLineTick,
+                    lineSyllableTicks, lineSyllableCharEnds, false);
+        }
+
+        // Emit M-Live WORDBOX header + 4-line pages (00 04..07) + per-line 00 08 sync + per-syllable B0 1F highlights
+        if (!wbLines.isEmpty()) {
+            if (!hasWbInitHeader) {
+                long initTick = Math.max(0L, wbLines.get(0).lineTick - 15L);
+                outEvents.add(new TimedRawEvent(initTick, seq++, buildWordBoxControlSysEx(0x44)));
+                outEvents.add(new TimedRawEvent(initTick, seq++, buildWordBoxControlSysEx(0x03)));
+                outEvents.add(new TimedRawEvent(initTick, seq++, buildWordBoxControlSysEx(0x00)));
+            }
+            long prevPageEndTick = 0L;
+            for (int p = 0; p < wbLines.size(); p += 4) {
+                int pageEnd = Math.min(p + 4, wbLines.size());
+                long firstLineTick = Math.max(0L, wbLines.get(p).lineTick);
+                long pageTick = Math.max(prevPageEndTick, Math.max(0L, firstLineTick - 5L));
+                if (pageTick > firstLineTick) {
+                    pageTick = firstLineTick;
+                }
+                for (int k = p; k < pageEnd; k++) {
+                    int cmd = 0x04 + (k - p);
+                    ByteArrayOutputStream lb = new ByteArrayOutputStream();
+                    writeWordBoxLyricSysEx(lb, cmd, wbLines.get(k).pay);
+                    outEvents.add(new TimedRawEvent(pageTick, seq++, lb.toByteArray()));
+                }
+                long pageLastTick = pageTick;
+                for (int k = p; k < pageEnd; k++) {
+                    WbPendingLine line = wbLines.get(k);
+                    if (!hasVisibleText(line.pay)) {
+                        continue;
+                    }
+                    long lt = Math.max(pageTick, line.lineTick);
+                    outEvents.add(new TimedRawEvent(lt, seq++, new byte[]{(byte) 0xB0, (byte) 0x1F, (byte) 0x00}));
+                    ByteArrayOutputStream sb = new ByteArrayOutputStream();
+                    writeWordBoxSyncSysEx(sb);
+                    outEvents.add(new TimedRawEvent(lt, seq++, sb.toByteArray()));
+                    if (lt > pageLastTick) {
+                        pageLastTick = lt;
+                    }
+                    for (int s = 0; s < line.sylTicks.size(); s++) {
+                        long st = Math.max(lt, line.sylTicks.get(s).longValue());
+                        int endChar = Math.min(126, Math.max(1, line.sylCharEnds.get(s).intValue()));
+                        outEvents.add(new TimedRawEvent(st, seq++, new byte[]{(byte) 0xB0, (byte) 0x1F, (byte) endChar}));
+                        if (st > pageLastTick) {
+                            pageLastTick = st;
+                        }
+                    }
+                }
+                prevPageEndTick = pageLastTick;
+            }
         }
 
         Collections.sort(outEvents, new Comparator<TimedRawEvent>() {
@@ -1441,38 +1509,28 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
-    private static int flushWordBoxLine(List<TimedRawEvent> outEvents,
-                                        ByteArrayOutputStream curLine,
-                                        long lineTick,
-                                        List<Long> lineSyllableTicks,
-                                        List<Integer> lineSyllableCharEnds,
-                                        int wbSlot,
-                                        boolean appendCr,
-                                        int seq) {
+    private static byte[] buildWordBoxControlSysEx(int cmd) {
+        return new byte[]{(byte) 0xF0, 0x06, 0x00, 0x20, 0x24, 0x00, (byte) (cmd & 0x7F), (byte) 0xF7};
+    }
+
+    private static void collectWordBoxLine(List<WbPendingLine> wbLines,
+                                           ByteArrayOutputStream curLine,
+                                           long lineTick,
+                                           List<Long> lineSyllableTicks,
+                                           List<Integer> lineSyllableCharEnds,
+                                           boolean appendCr) {
         if (appendCr) {
             curLine.write(CR);
         }
         byte[] pay = curLine.toByteArray();
         curLine.reset();
-        int cmd = 0x04 + (wbSlot % 4);
-        long t = Math.max(0L, lineTick);
-        ByteArrayOutputStream lb = new ByteArrayOutputStream();
-        writeWordBoxLyricSysEx(lb, cmd, pay);
-        outEvents.add(new TimedRawEvent(t, seq++, lb.toByteArray()));
-        if (hasVisibleText(pay)) {
-            outEvents.add(new TimedRawEvent(t, seq++, new byte[]{(byte) 0xB0, (byte) 0x1F, (byte) 0x00}));
-            ByteArrayOutputStream sb = new ByteArrayOutputStream();
-            writeWordBoxSyncSysEx(sb);
-            outEvents.add(new TimedRawEvent(t, seq++, sb.toByteArray()));
-            for (int i = 0; i < lineSyllableTicks.size(); i++) {
-                long st = Math.max(t, lineSyllableTicks.get(i).longValue());
-                int endChar = Math.min(126, Math.max(1, lineSyllableCharEnds.get(i).intValue()));
-                outEvents.add(new TimedRawEvent(st, seq++, new byte[]{(byte) 0xB0, (byte) 0x1F, (byte) endChar}));
-            }
-        }
+        wbLines.add(new WbPendingLine(
+                Math.max(0L, lineTick),
+                pay,
+                new ArrayList<Long>(lineSyllableTicks),
+                new ArrayList<Integer>(lineSyllableCharEnds)));
         lineSyllableTicks.clear();
         lineSyllableCharEnds.clear();
-        return seq;
     }
 
     private static final class WbScanEvent {
@@ -5179,6 +5237,11 @@ public final class MidiFixer {
         int eventIndex = 0;
         String trackName = null;
         boolean trackHasLyrics = false;
+        boolean isWordBoxPreview = (baseInputChannel(resolvedIn) == InputLyricSource.WORDBOX);
+        java.util.ArrayDeque<Integer> wbPreviewQueue = isWordBoxPreview ? new java.util.ArrayDeque<Integer>() : null;
+        Map<Integer, List<long[]>> wbPreviewHighlights = isWordBoxPreview ? new LinkedHashMap<Integer, List<long[]>>() : null;
+        Integer activeWbPreviewIdx = null;
+        boolean wbPreviewSawSync = false;
 
         while (pos < end) {
             VlqResult delta = readVlq(data, pos, end);
@@ -5233,11 +5296,26 @@ public final class MidiFixer {
                 }
                 int payloadStart = lenRes.nextPos;
                 int payloadLen = (int) lenRes.value;
-                if (b == 0xF0 && baseInputChannel(resolvedIn) == InputLyricSource.WORDBOX
+                if (b == 0xF0 && isWordBoxPreview
                         && isWordBoxLyricSysEx(data, payloadStart, payloadLen)) {
                     byte[] wbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
                     if (wbText.length > 0 && !isOnlyQuestionMarks(wbText)) {
+                        int addedIdx = out.size();
                         out.add(new PreviewEvent(tick, trackIndex, eventIndex, seq++, META_WORDBOX, false, wbText));
+                        if (hasVisibleText(wbText)) {
+                            wbPreviewQueue.addLast(Integer.valueOf(addedIdx));
+                            if (!wbPreviewSawSync) {
+                                activeWbPreviewIdx = Integer.valueOf(addedIdx);
+                            }
+                        }
+                    }
+                } else if (b == 0xF0 && isWordBoxPreview
+                        && isWordBoxSyncSysEx(data, payloadStart, payloadLen)) {
+                    wbPreviewSawSync = true;
+                    if (!wbPreviewQueue.isEmpty()) {
+                        activeWbPreviewIdx = wbPreviewQueue.removeFirst();
+                    } else {
+                        activeWbPreviewIdx = null;
                     }
                 } else if (b == 0xF0 && isWordBoxChordSysEx(data, payloadStart, payloadLen)) {
                     byte[] wbChord = extractWordBoxTextBytes(data, payloadStart, payloadLen);
@@ -5253,6 +5331,19 @@ public final class MidiFixer {
                 if (pos + 1 + dataBytes > end) {
                     break;
                 }
+                if (isWordBoxPreview && b == 0xB0 && dataBytes == 2 && (data[pos + 1] & 0xFF) == 0x1F) {
+                    int val = data[pos + 2] & 0xFF;
+                    if (val == 127) {
+                        activeWbPreviewIdx = null;
+                    } else if (val >= 1 && val <= 126 && activeWbPreviewIdx != null) {
+                        List<long[]> hl = wbPreviewHighlights.get(activeWbPreviewIdx);
+                        if (hl == null) {
+                            hl = new ArrayList<long[]>();
+                            wbPreviewHighlights.put(activeWbPreviewIdx, hl);
+                        }
+                        hl.add(new long[]{tick, val});
+                    }
+                }
                 pos += 1 + dataBytes;
                 eventIndex++;
             } else if (b < 0x80) {
@@ -5262,6 +5353,19 @@ public final class MidiFixer {
                 int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
                 if (pos + dataBytes > end) {
                     break;
+                }
+                if (isWordBoxPreview && runningStatus == 0xB0 && dataBytes == 2 && (data[pos] & 0xFF) == 0x1F) {
+                    int val = data[pos + 1] & 0xFF;
+                    if (val == 127) {
+                        activeWbPreviewIdx = null;
+                    } else if (val >= 1 && val <= 126 && activeWbPreviewIdx != null) {
+                        List<long[]> hl = wbPreviewHighlights.get(activeWbPreviewIdx);
+                        if (hl == null) {
+                            hl = new ArrayList<long[]>();
+                            wbPreviewHighlights.put(activeWbPreviewIdx, hl);
+                        }
+                        hl.add(new long[]{tick, val});
+                    }
                 }
                 pos += dataBytes;
                 eventIndex++;
@@ -5300,6 +5404,56 @@ public final class MidiFixer {
                     }
                 }
             }
+        }
+        if (isWordBoxPreview && !wbPreviewHighlights.isEmpty()) {
+            List<PreviewEvent> rebuilt = new ArrayList<PreviewEvent>(out.size() + wbPreviewHighlights.size() * 4);
+            for (int i = 0; i < startOutIdx; i++) {
+                rebuilt.add(out.get(i));
+            }
+            for (int i = startOutIdx; i < out.size(); i++) {
+                PreviewEvent pe = out.get(i);
+                List<long[]> hl = wbPreviewHighlights.get(Integer.valueOf(i));
+                if (hl == null || hl.isEmpty()) {
+                    rebuilt.add(pe);
+                    continue;
+                }
+                byte[] full = pe.payload;
+                int visLen = full.length;
+                while (visLen > 0 && isNewline(full[visLen - 1])) {
+                    visLen--;
+                }
+                if (visLen == 0) {
+                    rebuilt.add(pe);
+                    continue;
+                }
+                boolean hasTrailingNl = (visLen < full.length);
+                int consumed = 0;
+                for (int h = 0; h < hl.size(); h++) {
+                    long sylTick = hl.get(h)[0];
+                    int targetEnd = Math.min((int) hl.get(h)[1], visLen);
+                    if (h == hl.size() - 1 && targetEnd < visLen) {
+                        targetEnd = visLen;
+                    }
+                    if (targetEnd <= consumed) {
+                        continue;
+                    }
+                    boolean isLast = (targetEnd >= visLen);
+                    int extra = (isLast && hasTrailingNl) ? 1 : 0;
+                    ByteArrayOutputStream np = new ByteArrayOutputStream((targetEnd - consumed) + extra);
+                    np.write(full, consumed, targetEnd - consumed);
+                    if (extra > 0) {
+                        np.write(CR);
+                    }
+                    rebuilt.add(new PreviewEvent(sylTick, pe.trackIndex, pe.eventIndex, seq++,
+                            pe.metaType, false, np.toByteArray()));
+                    consumed = targetEnd;
+                }
+                if (consumed == 0) {
+                    rebuilt.add(pe);
+                }
+            }
+            out.clear();
+            out.addAll(rebuilt);
         }
         return seq;
     }

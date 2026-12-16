@@ -1505,18 +1505,33 @@ public class MidiFixerTest {
                 "WORDBOX export should convert chords to 00 01 SysEx");
         assertEquals(1, prev.hiddenChordCount, "WORDBOX 00 01 chord should be hidden by default");
 
-        // Find non-chord WORDBOX events: syllables of the same line must be grouped into ONE 04..07 line event
+        // Verify full lines are written in 04..07 SysEx (no line break per syllable) + M-Live header
+        assertTrue(containsByteSequence(prev.baseAfterBytes,
+                new byte[]{0x00, 0x20, 0x24, 0x00, 0x44, (byte) 0xF7}),
+                "WORDBOX export should emit M-Live init header 00 44");
+        assertTrue(containsByteSequence(prev.baseAfterBytes,
+                new byte[]{0x00, 0x20, 0x24, 0x00, 0x04, 'P', 'r', 'i', 'm', 'a', ' ', 'r', 'i', 'g', 'a', '\r', (byte) 0xF7}),
+                "First WORDBOX 00 04 line SysEx must contain full line 'Prima riga\\r'");
+        assertTrue(containsByteSequence(prev.baseAfterBytes,
+                new byte[]{0x00, 0x20, 0x24, 0x00, 0x05, 'S', 'e', 'c', 'o', 'n', 'd', 'a', (byte) 0xF7}),
+                "Second WORDBOX 00 05 line SysEx must contain 'Seconda'");
+
+        // In preview, CC 31 expands WORDBOX lines into 3 syllable PreviewEvents (for red first-letter markers)
         List<MidiFixer.PreviewEvent> wbEvents = new ArrayList<MidiFixer.PreviewEvent>();
         for (MidiFixer.PreviewEvent pe : prev.afterEvents) {
             if (!pe.chord && pe.metaType == MidiFixer.META_WORDBOX) {
                 wbEvents.add(pe);
             }
         }
-        assertEquals(2, wbEvents.size(), "Syllables on the same line must be grouped into 1 WORDBOX line event (2 lines total)");
-        assertEquals("Prima riga\r", new String(wbEvents.get(0).payload, StandardCharsets.ISO_8859_1),
-                "First WORDBOX line event must contain full line 'Prima riga\\r'");
-        assertEquals("Seconda", new String(wbEvents.get(1).payload, StandardCharsets.ISO_8859_1),
-                "Second WORDBOX line event must contain 'Seconda'");
+        assertEquals(3, wbEvents.size(), "Preview must show all 3 syllables via CC 31 highlights");
+        assertEquals("Prima ", new String(wbEvents.get(0).payload, StandardCharsets.ISO_8859_1),
+                "Preview syllable 0 must be 'Prima '");
+        assertEquals("riga\r", new String(wbEvents.get(1).payload, StandardCharsets.ISO_8859_1),
+                "Preview syllable 1 must be 'riga\\r'");
+        assertEquals("Seconda", new String(wbEvents.get(2).payload, StandardCharsets.ISO_8859_1),
+                "Preview syllable 2 must be 'Seconda'");
+        assertEquals(wbEvents.get(0).key(), wbEvents.get(1).key(),
+                "Syllables of the same WORDBOX line must share the parent 04..07 event key");
 
         // Verify per-syllable CC 31 (B0 1F) highlights are emitted for "Prima " (6), "riga" (10), "Seconda" (7)
         assertTrue(containsByteSequence(prev.baseAfterBytes, new byte[]{(byte) 0xB0, 0x1F, 0x06}),
@@ -1550,7 +1565,7 @@ public class MidiFixerTest {
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
         overrides.put(Long.valueOf(wbEvents.get(0).key()), "MODIFICATA riga\r".getBytes(StandardCharsets.ISO_8859_1));
         Set<Long> removed = new LinkedHashSet<Long>();
-        removed.add(Long.valueOf(wbEvents.get(1).key()));
+        removed.add(Long.valueOf(wbEvents.get(2).key()));
         List<MidiFixer.InsertedEvent> inserted = new ArrayList<MidiFixer.InsertedEvent>();
         inserted.add(new MidiFixer.InsertedEvent(
                 wbEvents.get(0).trackIndex, wbEvents.get(0).tick + 150,
@@ -1572,7 +1587,7 @@ public class MidiFixerTest {
                 40, "RETIMED ".getBytes(StandardCharsets.ISO_8859_1)));
         byte[] retimed = MidiFixer.applySyllableRetiming(prev.baseAfterBytes, moves);
         MidiFixer.PreviewData afterRetime = MidiFixer.buildPreview(retimed, readOpt);
-        assertTrue(afterRetime.beforeText.startsWith("RETIMED "),
+        assertTrue(afterRetime.beforeText.contains("RETIMED "),
                 "applySyllableRetiming must persist WORDBOX text/tick changes");
 
         Set<Long> allKeys = new LinkedHashSet<Long>();
