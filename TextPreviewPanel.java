@@ -1103,10 +1103,25 @@ public class TextPreviewPanel extends JPanel {
                     }
                 }
             }
+            Map<Long, StringBuilder> origByKey = new LinkedHashMap<Long, StringBuilder>();
+            boolean showChords = chkShowChords.isSelected();
+            for (MidiFixer.PreviewEvent ev : currentPreview.afterEvents) {
+                if (ev.chord && !showChords) {
+                    continue;
+                }
+                Long k = Long.valueOf(ev.key());
+                StringBuilder ob = origByKey.get(k);
+                if (ob == null) {
+                    ob = new StringBuilder();
+                    origByKey.put(k, ob);
+                }
+                ob.append(MidiFixer.renderEventPayload(ev.payload, false));
+            }
             for (Map.Entry<Long, StringBuilder> entry : groupedText.entrySet()) {
                 Long key = entry.getKey();
                 String combined = entry.getValue().toString();
-                String origCombined = groupedOrig.get(key).toString();
+                StringBuilder fullOrig = origByKey.get(key);
+                String origCombined = (fullOrig != null) ? fullOrig.toString() : groupedOrig.get(key).toString();
                 boolean textChanged = !combined.equals(origCombined);
                 if (textChanged) {
                     overrides.put(key, MidiFixer.encodeEditedText(combined));
