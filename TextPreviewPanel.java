@@ -582,13 +582,17 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         byte[] rawBytes;
-        try {
-            rawBytes = Files.readAllBytes(currentFile);
-        } catch (IOException ex) {
-            JOptionPane.showMessageDialog(this,
-                    "Errore lettura MIDI: " + ex.getMessage(),
-                    "Incastra testo WORDBOX", JOptionPane.ERROR_MESSAGE);
-            return;
+        if (currentHasStagedEdits && currentPreview != null && currentPreview.baseAfterBytes != null) {
+            rawBytes = currentPreview.baseAfterBytes;
+        } else {
+            try {
+                rawBytes = Files.readAllBytes(currentFile);
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(this,
+                        "Errore lettura MIDI: " + ex.getMessage(),
+                        "Incastra testo WORDBOX", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
         }
         String name = (currentFile.getFileName() != null) ? currentFile.getFileName().toString() : "MIDI";
         java.awt.Window owner = SwingUtilities.getWindowAncestor(this);
