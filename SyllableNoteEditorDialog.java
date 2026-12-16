@@ -153,6 +153,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private final List<MidiFixer.PreviewEvent> originalPreviewEvents = new ArrayList<MidiFixer.PreviewEvent>();
     private final Set<Long> originalEventKeys = new LinkedHashSet<Long>();
     private final Set<Long> deletedEventKeys = new LinkedHashSet<Long>();
+    private final Set<Long> partiallyDeletedKeys = new LinkedHashSet<Long>();
     private final List<SyllableRow> syllables = new ArrayList<SyllableRow>();
     private List<MidiFixer.MidiNote> activeNotes = new ArrayList<MidiFixer.MidiNote>();
     private int defaultLyricTrackIndex = 0;
@@ -882,7 +883,20 @@ public class SyllableNoteEditorDialog extends JDialog {
         SyllableRow removed = syllables.remove(idx);
         if (!lyricsReplaced && removed.eventIndex >= 0) {
             long key = (((long) removed.trackIndex) << 32) | (removed.eventIndex & 0xFFFFFFFFL);
-            deletedEventKeys.add(Long.valueOf(key));
+            boolean hasSibling = false;
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow other = syllables.get(i);
+                if (other.trackIndex == removed.trackIndex && other.eventIndex == removed.eventIndex) {
+                    hasSibling = true;
+                    break;
+                }
+            }
+            if (hasSibling) {
+                partiallyDeletedKeys.add(Long.valueOf(key));
+            } else {
+                partiallyDeletedKeys.remove(Long.valueOf(key));
+                deletedEventKeys.add(Long.valueOf(key));
+            }
         }
         dirty = true;
         if (tableScroll != null) {
@@ -907,6 +921,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         lyricsReplaced = false;
         deletedEventKeys.clear();
+        partiallyDeletedKeys.clear();
         dirty = false;
         if (tableScroll != null) {
             tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
@@ -1091,6 +1106,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         lyricsReplaced = true;
         deletedEventKeys.clear();
+        partiallyDeletedKeys.clear();
         dirty = true;
         if (tableScroll != null) {
             tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
@@ -1315,6 +1331,20 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
         List<MidiFixer.SyllableSpec> insertions = new ArrayList<MidiFixer.SyllableSpec>();
+        Map<Long, List<SyllableRow>> rowsByKey = new HashMap<Long, List<SyllableRow>>();
+        for (int i = 0; i < syllables.size(); i++) {
+            SyllableRow r = syllables.get(i);
+            if (r.eventIndex >= 0) {
+                long key = (((long) r.trackIndex) << 32) | (r.eventIndex & 0xFFFFFFFFL);
+                List<SyllableRow> grp = rowsByKey.get(Long.valueOf(key));
+                if (grp == null) {
+                    grp = new ArrayList<SyllableRow>();
+                    rowsByKey.put(Long.valueOf(key), grp);
+                }
+                grp.add(r);
+            }
+        }
+        Set<Long> handledKeys = new LinkedHashSet<Long>();
         for (int i = 0; i < syllables.size(); i++) {
             SyllableRow r = syllables.get(i);
             if (r.eventIndex < 0) {
@@ -1329,21 +1359,55 @@ public class SyllableNoteEditorDialog extends JDialog {
                     }
                     return null;
                 }
-            } else if (r.tick != r.originalTick || r.textEdited) {
-                byte[] newPay = null;
-                if (r.textEdited) {
-                    try {
-                        newPay = MidiFixer.encodeEditedText(r.displayText);
-                    } catch (IllegalArgumentException ex) {
-                        if (showEncodingError) {
-                            JOptionPane.showMessageDialog(this,
-                                    "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
-                                    "Errore codifica", JOptionPane.ERROR_MESSAGE);
-                        }
-                        return null;
-                    }
+            } else {
+                long key = (((long) r.trackIndex) << 32) | (r.eventIndex & 0xFFFFFFFFL);
+                if (!handledKeys.add(Long.valueOf(key))) {
+                    continue;
                 }
-                moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
+                List<SyllableRow> grp = rowsByKey.get(Long.valueOf(key));
+                boolean partialDel = partiallyDeletedKeys.contains(Long.valueOf(key));
+                if (grp != null && (grp.size() > 1 || partialDel)) {
+                    boolean anyChanged = partialDel;
+                    long firstTick = grp.get(0).tick;
+                    for (int g = 0; g < grp.size(); g++) {
+                        SyllableRow gr = grp.get(g);
+                        if (gr.tick != gr.originalTick || gr.textEdited) {
+                            anyChanged = true;
+                        }
+                    }
+                    if (anyChanged) {
+                        StringBuilder combined = new StringBuilder();
+                        for (int g = 0; g < grp.size(); g++) {
+                            combined.append(grp.get(g).displayText);
+                        }
+                        try {
+                            byte[] newPay = MidiFixer.encodeEditedText(combined.toString());
+                            moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, firstTick, newPay));
+                        } catch (IllegalArgumentException ex) {
+                            if (showEncodingError) {
+                                JOptionPane.showMessageDialog(this,
+                                        "Carattere non supportato nella riga #" + (i + 1) + ": " + combined,
+                                        "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                            }
+                            return null;
+                        }
+                    }
+                } else if (r.tick != r.originalTick || r.textEdited) {
+                    byte[] newPay = null;
+                    if (r.textEdited) {
+                        try {
+                            newPay = MidiFixer.encodeEditedText(r.displayText);
+                        } catch (IllegalArgumentException ex) {
+                            if (showEncodingError) {
+                                JOptionPane.showMessageDialog(this,
+                                        "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                        "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                            }
+                            return null;
+                        }
+                    }
+                    moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
+                }
             }
         }
         if (moves.isEmpty() && deletedEventKeys.isEmpty() && insertions.isEmpty()) {
@@ -1356,7 +1420,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (!stopActiveCellEdit()) {
             return;
         }
-        if (!lyricsReplaced && deletedEventKeys.isEmpty()) {
+        if (!lyricsReplaced && deletedEventKeys.isEmpty() && partiallyDeletedKeys.isEmpty()) {
             boolean anyChange = false;
             for (int i = 0; i < syllables.size(); i++) {
                 SyllableRow r = syllables.get(i);
