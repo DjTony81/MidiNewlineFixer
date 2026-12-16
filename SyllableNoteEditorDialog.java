@@ -1331,6 +1331,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         List<MidiFixer.SyllableMove> moves = new ArrayList<MidiFixer.SyllableMove>();
         List<MidiFixer.SyllableSpec> insertions = new ArrayList<MidiFixer.SyllableSpec>();
+        Set<Long> effectiveDeletedKeys = new LinkedHashSet<Long>(deletedEventKeys);
         Map<Long, List<SyllableRow>> rowsByKey = new HashMap<Long, List<SyllableRow>>();
         for (int i = 0; i < syllables.size(); i++) {
             SyllableRow r = syllables.get(i);
@@ -1345,12 +1346,15 @@ public class SyllableNoteEditorDialog extends JDialog {
             }
         }
         Set<Long> handledKeys = new LinkedHashSet<Long>();
+        Set<Long> seenInsertedTrackTicks = new LinkedHashSet<Long>();
         for (int i = 0; i < syllables.size(); i++) {
             SyllableRow r = syllables.get(i);
             if (r.eventIndex < 0) {
                 try {
                     byte[] pay = MidiFixer.encodeEditedText(r.displayText);
                     insertions.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, defaultLyricMetaType, pay));
+                    long ttKey = (((long) r.trackIndex) << 40) ^ r.tick;
+                    seenInsertedTrackTicks.add(Long.valueOf(ttKey));
                 } catch (IllegalArgumentException ex) {
                     if (showEncodingError) {
                         JOptionPane.showMessageDialog(this,
@@ -1392,28 +1396,50 @@ public class SyllableNoteEditorDialog extends JDialog {
                             return null;
                         }
                     }
-                } else if (r.tick != r.originalTick || r.textEdited) {
-                    byte[] newPay = null;
-                    if (r.textEdited) {
-                        try {
-                            newPay = MidiFixer.encodeEditedText(r.displayText);
-                        } catch (IllegalArgumentException ex) {
-                            if (showEncodingError) {
-                                JOptionPane.showMessageDialog(this,
-                                        "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
-                                        "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                } else {
+                    long ttKey = (((long) r.trackIndex) << 40) ^ r.tick;
+                    if (seenInsertedTrackTicks.contains(Long.valueOf(ttKey))) {
+                        // Preserve editor row order when a newly inserted free-text row precedes this row at the same tick
+                        byte[] pay;
+                        if (!r.textEdited && r.originalPayload != null) {
+                            pay = r.originalPayload;
+                        } else {
+                            try {
+                                pay = MidiFixer.encodeEditedText(r.displayText);
+                            } catch (IllegalArgumentException ex) {
+                                if (showEncodingError) {
+                                    JOptionPane.showMessageDialog(this,
+                                            "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                            "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                                }
+                                return null;
                             }
-                            return null;
                         }
+                        effectiveDeletedKeys.add(Long.valueOf(key));
+                        insertions.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, defaultLyricMetaType, pay));
+                    } else if (r.tick != r.originalTick || r.textEdited) {
+                        byte[] newPay = null;
+                        if (r.textEdited) {
+                            try {
+                                newPay = MidiFixer.encodeEditedText(r.displayText);
+                            } catch (IllegalArgumentException ex) {
+                                if (showEncodingError) {
+                                    JOptionPane.showMessageDialog(this,
+                                            "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                            "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                                }
+                                return null;
+                            }
+                        }
+                        moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
                     }
-                    moves.add(new MidiFixer.SyllableMove(r.trackIndex, r.eventIndex, r.tick, newPay));
                 }
             }
         }
-        if (moves.isEmpty() && deletedEventKeys.isEmpty() && insertions.isEmpty()) {
+        if (moves.isEmpty() && effectiveDeletedKeys.isEmpty() && insertions.isEmpty()) {
             return baseMidiBytes;
         }
-        return MidiFixer.applySyllableEdits(baseMidiBytes, moves, deletedEventKeys, defaultLyricTrackIndex, insertions);
+        return MidiFixer.applySyllableEdits(baseMidiBytes, moves, effectiveDeletedKeys, defaultLyricTrackIndex, insertions);
     }
 
     private void saveChanges() {
