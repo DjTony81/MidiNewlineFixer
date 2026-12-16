@@ -135,23 +135,31 @@ public final class MidiFixer {
         public final String error;
         public final boolean convertedToFormat0;
         public final boolean wordBoxQuestionMarks;
+        public final boolean unsyncedSingleText;
 
         public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
                       int crossEventFixes, int tracksModified, byte[] outputBytes, String error) {
             this(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes, tracksModified,
-                    outputBytes, error, false, false);
+                    outputBytes, error, false, false, false);
         }
 
         public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
                       int crossEventFixes, int tracksModified, byte[] outputBytes, String error,
                       boolean convertedToFormat0) {
             this(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes, tracksModified,
-                    outputBytes, error, convertedToFormat0, false);
+                    outputBytes, error, convertedToFormat0, false, false);
         }
 
         public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
                       int crossEventFixes, int tracksModified, byte[] outputBytes, String error,
                       boolean convertedToFormat0, boolean wordBoxQuestionMarks) {
+            this(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes, tracksModified,
+                    outputBytes, error, convertedToFormat0, wordBoxQuestionMarks, false);
+        }
+
+        public Result(boolean validMidi, boolean riffMidi, int lyricFixes, int textFixes,
+                      int crossEventFixes, int tracksModified, byte[] outputBytes, String error,
+                      boolean convertedToFormat0, boolean wordBoxQuestionMarks, boolean unsyncedSingleText) {
             this.validMidi = validMidi;
             this.riffMidi = riffMidi;
             this.lyricFixes = lyricFixes;
@@ -162,6 +170,7 @@ public final class MidiFixer {
             this.error = error;
             this.convertedToFormat0 = convertedToFormat0;
             this.wordBoxQuestionMarks = wordBoxQuestionMarks;
+            this.unsyncedSingleText = unsyncedSingleText;
         }
 
         Result withWordBoxQuestionMarks(boolean wbQ) {
@@ -169,7 +178,7 @@ public final class MidiFixer {
                 return this;
             }
             return new Result(validMidi, riffMidi, lyricFixes, textFixes, crossEventFixes,
-                    tracksModified, outputBytes, error, convertedToFormat0, wbQ);
+                    tracksModified, outputBytes, error, convertedToFormat0, wbQ, unsyncedSingleText);
         }
 
         public int totalFixes() {
@@ -261,6 +270,7 @@ public final class MidiFixer {
         int pos = 12;
         boolean foundData = false;
         boolean convertedToFormat0 = false;
+        boolean unsyncedSingleText = false;
         int lyricFixes = 0;
         int textFixes = 0;
         int crossFixes = 0;
@@ -292,6 +302,9 @@ public final class MidiFixer {
                 if (smfRes.convertedToFormat0) {
                     convertedToFormat0 = true;
                 }
+                if (smfRes.unsyncedSingleText) {
+                    unsyncedSingleText = true;
+                }
 
                 byte[] outSmf = smfRes.modified() ? smfRes.outputBytes : smfBytes;
                 body.write(data, pos, 4);
@@ -317,7 +330,7 @@ public final class MidiFixer {
         }
 
         if (lyricFixes + textFixes == 0 && !convertedToFormat0) {
-            return new Result(true, true, 0, 0, 0, 0, null, null);
+            return new Result(true, true, 0, 0, 0, 0, null, null, false, false, unsyncedSingleText);
         }
 
         byte[] bodyBytes = body.toByteArray();
@@ -565,6 +578,26 @@ public final class MidiFixer {
             trailingStart = scanPos;
         }
 
+        // Files with only unsynchronized text (no WORDBOX, no FF 05 Lyric, and a single FF 01 Text event)
+        // must not be classified as "Da correggere" in default auto input / keep output mode.
+        boolean defaultAutoMode = (options == null
+                || ((options.inputSource == null || options.inputSource == InputLyricSource.AUTO)
+                && (options.outputFormat == null || options.outputFormat == OutputLyricFormat.KEEP)));
+        if (defaultAutoMode && !mtrkRanges.isEmpty()) {
+            boolean anyValidWb = false;
+            boolean anyLyric = false;
+            int totalRawTextEvents = 0;
+            for (int i = 0; i < mtrkRanges.size(); i++) {
+                TrackSourceInfo ti = detectTrackSources(data, mtrkRanges.get(i)[0], mtrkRanges.get(i)[1]);
+                anyValidWb |= ti.hasValidWordBox;
+                anyLyric |= ti.hasLyric;
+                totalRawTextEvents += ti.rawTextEventCount;
+            }
+            if (!anyValidWb && !anyLyric && totalRawTextEvents == 1) {
+                return new Result(true, fromRiff, 0, 0, 0, 0, null, null, false, false, true);
+            }
+        }
+
         boolean needsFormat0 = (smfFormat == 1)
                 || (smfFormat == 0 && mtrkRanges.size() > 1)
                 || (smfFormat == 2 && mtrkRanges.size() <= 1);
@@ -704,6 +737,7 @@ public final class MidiFixer {
         boolean hasLyric;
         boolean hasText;
         boolean hasSolton;
+        int rawTextEventCount;
     }
 
     public static boolean isWordBoxLyricSysEx(byte[] data, int payloadStart, int payloadLen) {
@@ -847,6 +881,7 @@ public final class MidiFixer {
                         }
                     }
                 } else if (metaType == META_TEXT) {
+                    info.rawTextEventCount++;
                     byte[] pay = Arrays.copyOfRange(data, payloadStart, nextPos);
                     if (!isSoftKaraokeMetadata(metaType, pay) && !isChordEvent(trackName, metaType, pay, false)) {
                         textPayloads.add(pay);

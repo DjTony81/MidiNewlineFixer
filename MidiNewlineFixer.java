@@ -956,6 +956,10 @@ public class MidiNewlineFixer extends JFrame {
                                 publish(new RowResult(modelRow, entry, displayPath, "WORDBOX (?)", 0,
                                         "WORDBOX mascherato con '?' (usa 'Incastra testo WORDBOX...')"
                                                 + (res.riffMidi ? " [RIFF-MIDI]" : "")));
+                            } else if (res.unsyncedSingleText) {
+                                publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
+                                        "Solo 1 evento Text non sincronizzato (ignorato)"
+                                                + (res.riffMidi ? " [RIFF-MIDI]" : "")));
                             } else {
                                 publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
                                         res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));

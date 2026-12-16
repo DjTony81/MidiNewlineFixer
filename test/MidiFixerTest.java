@@ -57,6 +57,7 @@ public class MidiFixerTest {
         testWordBoxEditRecalculatesCc31();
         testAccentsToApostropheOption();
         testFreeTextInsertionStartAndEnd();
+        testSingleUnsyncedTextEventIgnored();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -67,6 +68,7 @@ public class MidiFixerTest {
         ));
         byte[] textSmf = buildSmf(buildTrack(
                 metaEvent(10, 0x01, "Testo\r\nA capo".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x01, "Seconda sillaba".getBytes(StandardCharsets.ISO_8859_1)),
                 endOfTrack(0)
         ));
 
@@ -2130,6 +2132,61 @@ public class MidiFixerTest {
         out.write((v >>> 8) & 0xFF);
         out.write((v >>> 16) & 0xFF);
         out.write((v >>> 24) & 0xFF);
+    }
+
+    private static void testSingleUnsyncedTextEventIgnored() throws Exception {
+        // 1. Format 0 with a single unsynced FF 01 Text event containing CRLF -> NOT "Da correggere"
+        byte[] singleTextFmt0 = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "Riga 1\r\nRiga 2\r\nRiga 3".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Options optAuto = new MidiFixer.Options();
+        MidiFixer.Result resFmt0 = MidiFixer.fixBytes(singleTextFmt0, optAuto);
+        assertTrue(resFmt0.validMidi, "single text fmt0 valid");
+        assertTrue(!resFmt0.modified(), "single unsynced text fmt0 must NOT be marked modified/Da correggere");
+        assertEquals(0, resFmt0.totalFixes(), "single unsynced text fmt0 has 0 fixes");
+        assertTrue(resFmt0.unsyncedSingleText, "unsyncedSingleText flag set for fmt0");
+
+        // 2. Format 1 with a single unsynced FF 01 Text event -> NOT "Da correggere" (no Format 0 conversion)
+        byte[] singleTextFmt1 = buildSmf(
+                buildTrack(
+                        metaEvent(0, 0x01, "Testo non sincronizzato\r\nSeconda riga".getBytes(StandardCharsets.ISO_8859_1)),
+                        endOfTrack(0)
+                ),
+                buildTrack(
+                        rawEvent(480, new byte[]{(byte) 0x90, 64, 100}),
+                        rawEvent(240, new byte[]{(byte) 0x80, 64, 0}),
+                        endOfTrack(0)
+                )
+        );
+        MidiFixer.Result resFmt1 = MidiFixer.fixBytes(singleTextFmt1, optAuto);
+        assertTrue(resFmt1.validMidi, "single text fmt1 valid");
+        assertTrue(!resFmt1.modified(), "single unsynced text fmt1 must NOT be marked modified/Da correggere");
+        assertTrue(!resFmt1.convertedToFormat0, "single unsynced text fmt1 not converted to Format 0");
+        assertTrue(resFmt1.unsyncedSingleText, "unsyncedSingleText flag set for fmt1");
+
+        // 3. Synchronized Text (2+ FF 01 events) -> still fixed normally
+        byte[] syncedText = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "Prima\r\n".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(240, 0x01, "Seconda".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resSynced = MidiFixer.fixBytes(syncedText, optAuto);
+        assertTrue(resSynced.validMidi && resSynced.modified(), "2+ FF 01 events still fixed");
+        assertTrue(!resSynced.unsyncedSingleText, "2+ FF 01 events not unsyncedSingleText");
+        assertEquals(1, resSynced.textFixes, "2+ FF 01 event CRLF fixed");
+
+        // 4. Explicit InputLyricSource.TEXT still processes single FF 01 event when user requests it
+        MidiFixer.Options optExplicitText = new MidiFixer.Options();
+        optExplicitText.inputSource = MidiFixer.InputLyricSource.TEXT;
+        MidiFixer.Result resExplicit = MidiFixer.fixBytes(singleTextFmt0, optExplicitText);
+        assertTrue(resExplicit.validMidi && resExplicit.modified(), "explicit TEXT input still fixes single FF 01");
+        assertTrue(!resExplicit.unsyncedSingleText, "explicit TEXT input does not flag unsyncedSingleText");
+
+        passed++;
+        System.out.println("PASS: testSingleUnsyncedTextEventIgnored");
     }
 
     private static void deleteTree(Path dir) {
