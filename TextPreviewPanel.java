@@ -826,6 +826,8 @@ public class TextPreviewPanel extends JPanel {
         int count = eventSpans.size();
         int insertOrder = 0;
         try {
+            Map<Long, StringBuilder> groupedText = new LinkedHashMap<Long, StringBuilder>();
+            Map<Long, StringBuilder> groupedOrig = new LinkedHashMap<Long, StringBuilder>();
             for (int i = 0; i < count; i++) {
                 EventSpan span = eventSpans.get(i);
                 int s = Math.max(0, Math.min(span.start, docLen));
@@ -835,9 +837,23 @@ public class TextPreviewPanel extends JPanel {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     insertedEvents.add(new MidiFixer.InsertedEvent(
                             span.trackIndex, span.tick, span.metaType, encoded, insertOrder++, span.anchorEventIndex));
-                } else if (!seg.equals(span.originalText)) {
-                    byte[] encoded = MidiFixer.encodeEditedText(seg);
-                    overrides.put(Long.valueOf(span.event.key()), encoded);
+                } else {
+                    Long key = Long.valueOf(span.event.key());
+                    StringBuilder cur = groupedText.get(key);
+                    if (cur == null) {
+                        cur = new StringBuilder();
+                        groupedText.put(key, cur);
+                        groupedOrig.put(key, new StringBuilder());
+                    }
+                    cur.append(seg);
+                    groupedOrig.get(key).append(span.originalText);
+                }
+            }
+            for (Map.Entry<Long, StringBuilder> entry : groupedText.entrySet()) {
+                String combined = entry.getValue().toString();
+                String origCombined = groupedOrig.get(entry.getKey()).toString();
+                if (!combined.equals(origCombined)) {
+                    overrides.put(entry.getKey(), MidiFixer.encodeEditedText(combined));
                 }
             }
         } catch (IllegalArgumentException ex) {
