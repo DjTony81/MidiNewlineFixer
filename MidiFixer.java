@@ -4842,11 +4842,13 @@ public final class MidiFixer {
         int unparsedStart = -1;
         boolean trackHasWbSync = false;
         EditTrackEvent lastWbLyric = null;
+        Long lastWbLyricKey = null;
         long lastWbLyricTick = -1;
         java.util.ArrayDeque<Long> wbLineQueue = new java.util.ArrayDeque<Long>();
         boolean wbSawSync = false;
         Long activeWbLineKey = null;
         Map<Long, EditTrackEvent> wbAnchorEvent = new HashMap<Long, EditTrackEvent>();
+        Set<Long> removedWbLineKeys = new java.util.HashSet<Long>();
 
         while (pos < end) {
             int eventStart = pos;
@@ -4913,28 +4915,32 @@ public final class MidiFixer {
                     ev.metaType = META_WORDBOX;
                     ev.wbCmd = data[payloadStart + 4] & 0xFF;
                     long key = (((long) trackIndex) << 32) | (eventIndex & 0xFFFFFFFFL);
+                    Long keyObj = Long.valueOf(key);
                     byte[] origWbText = extractWordBoxTextBytes(data, payloadStart, payloadLen);
-                    if (origWbText.length > 0 && !isOnlyQuestionMarks(origWbText) && hasVisibleText(origWbText)) {
-                        wbLineQueue.addLast(Long.valueOf(key));
+                    boolean origVisible = origWbText.length > 0 && !isOnlyQuestionMarks(origWbText) && hasVisibleText(origWbText);
+                    if (origVisible) {
+                        wbLineQueue.addLast(keyObj);
                         if (!wbSawSync) {
-                            activeWbLineKey = Long.valueOf(key);
-                            wbAnchorEvent.put(Long.valueOf(key), ev);
+                            activeWbLineKey = keyObj;
+                            wbAnchorEvent.put(keyObj, ev);
                         }
                     }
-                    if (removedEventKeys.contains(Long.valueOf(key))) {
+                    byte[] replacement = payloadOverrides.get(keyObj);
+                    if (removedEventKeys.contains(keyObj) || (replacement != null && !hasVisibleText(replacement))) {
                         ev.removed = true;
                         modified = true;
-                    } else {
-                        byte[] replacement = payloadOverrides.get(Long.valueOf(key));
-                        if (replacement != null) {
-                            ev.isMetaEdit = true;
-                            ev.payload = replacement;
-                            modified = true;
-                        } else {
-                            ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
+                        if (origVisible) {
+                            removedWbLineKeys.add(keyObj);
                         }
+                    } else if (replacement != null) {
+                        ev.isMetaEdit = true;
+                        ev.payload = replacement;
+                        modified = true;
+                    } else {
+                        ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                     }
                     lastWbLyric = ev;
+                    lastWbLyricKey = keyObj;
                     lastWbLyricTick = absTick;
                 } else if (b == 0xF0 && isWordBoxSyncSysEx(data, payloadStart, payloadLen)) {
                     trackHasWbSync = true;
@@ -4945,7 +4951,22 @@ public final class MidiFixer {
                     } else {
                         activeWbLineKey = null;
                     }
-                    if (lastWbLyric != null && absTick == lastWbLyricTick) {
+                    boolean lineRemoved = (activeWbLineKey != null && removedWbLineKeys.contains(activeWbLineKey));
+                    if (lineRemoved) {
+                        ev.removed = true;
+                        modified = true;
+                        if (!events.isEmpty()) {
+                            EditTrackEvent prevEv = events.get(events.size() - 1);
+                            if (!prevEv.removed && prevEv.tick == absTick && prevEv.isWbCcResetOrUnhighlight
+                                    && prevEv.rawBody != null && prevEv.rawBody.length >= 2
+                                    && (prevEv.rawBody[prevEv.rawBody.length - 1] & 0xFF) == 0) {
+                                prevEv.removed = true;
+                            }
+                        }
+                        lastWbLyric = null;
+                        lastWbLyricKey = null;
+                    } else if (lastWbLyric != null && absTick == lastWbLyricTick
+                            && lastWbLyricKey != null && lastWbLyricKey.equals(activeWbLineKey)) {
                         if (lastWbLyric.removed) {
                             ev.removed = true;
                             modified = true;
@@ -4957,13 +4978,18 @@ public final class MidiFixer {
                             }
                         }
                         lastWbLyric = null;
+                        lastWbLyricKey = null;
                     } else {
                         ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                         if (activeWbLineKey != null) {
                             wbAnchorEvent.put(activeWbLineKey, ev);
                         }
+                        lastWbLyric = null;
+                        lastWbLyricKey = null;
                     }
                 } else {
+                    lastWbLyric = null;
+                    lastWbLyricKey = null;
                     ev.rawBody = Arrays.copyOfRange(data, bodyStart, nextPos);
                 }
                 events.add(ev);
@@ -4977,6 +5003,8 @@ public final class MidiFixer {
                     unparsedStart = eventStart;
                     break;
                 }
+                lastWbLyric = null;
+                lastWbLyricKey = null;
                 if (b == 0xB0 && dataBytes == 2 && (data[pos + 1] & 0xFF) == 0x1F) {
                     int val = data[pos + 2] & 0xFF;
                     if (val == 0 || val == 127) {
@@ -4985,7 +5013,8 @@ public final class MidiFixer {
                             activeWbLineKey = null;
                         }
                     } else if (val >= 1 && val <= 126 && activeWbLineKey != null
-                            && wordBoxHighlightsOverride.containsKey(activeWbLineKey)) {
+                            && (wordBoxHighlightsOverride.containsKey(activeWbLineKey)
+                                || removedWbLineKeys.contains(activeWbLineKey))) {
                         ev.removed = true;
                         modified = true;
                     }
@@ -4995,6 +5024,8 @@ public final class MidiFixer {
                 pos = nextPos;
                 eventIndex++;
             } else if (b < 0x80) {
+                lastWbLyric = null;
+                lastWbLyricKey = null;
                 if (runningStatus < 0x80 || runningStatus > 0xEF) {
                     unparsedStart = eventStart;
                     break;
@@ -5013,7 +5044,8 @@ public final class MidiFixer {
                             activeWbLineKey = null;
                         }
                     } else if (val >= 1 && val <= 126 && activeWbLineKey != null
-                            && wordBoxHighlightsOverride.containsKey(activeWbLineKey)) {
+                            && (wordBoxHighlightsOverride.containsKey(activeWbLineKey)
+                                || removedWbLineKeys.contains(activeWbLineKey))) {
                         ev.removed = true;
                         modified = true;
                     }
@@ -5097,14 +5129,27 @@ public final class MidiFixer {
                     continue;
                 }
                 List<long[]> hlList = entry.getValue();
-                if (hlList == null || hlList.isEmpty()) {
+                if (hlList == null || hlList.isEmpty() || removedWbLineKeys.contains(entry.getKey())) {
                     continue;
                 }
                 EditTrackEvent anchor = wbAnchorEvent.get(entry.getKey());
-                int anchorPos = (anchor != null) ? events.indexOf(anchor) : -1;
-                int searchFrom = (anchorPos >= 0) ? (anchorPos + 1) : 0;
-                for (long[] pair : hlList) {
-                    long clampedTick = Math.max(0L, Math.min(pair[0], maxTick));
+                if (anchor == null) {
+                    continue;
+                }
+                int anchorPos = events.indexOf(anchor);
+                if (anchorPos < 0) {
+                    continue;
+                }
+                List<long[]> sortedHl = new ArrayList<long[]>(hlList);
+                Collections.sort(sortedHl, new Comparator<long[]>() {
+                    @Override
+                    public int compare(long[] a, long[] b) {
+                        return Long.compare(a[0], b[0]);
+                    }
+                });
+                int searchFrom = anchorPos + 1;
+                for (long[] pair : sortedHl) {
+                    long clampedTick = Math.max(anchor.tick, Math.min(pair[0], maxTick));
                     int endChar = (int) Math.max(1L, Math.min(126L, pair[1]));
                     EditTrackEvent ccEv = new EditTrackEvent();
                     ccEv.tick = clampedTick;

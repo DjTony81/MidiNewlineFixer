@@ -925,7 +925,21 @@ public class TextPreviewPanel extends JPanel {
             EventSpan prev = eventSpans.get(idx - 1);
             prev.end = cur.end;
             if (!cur.isInserted && cur.event != null) {
-                removedEventKeys.add(Long.valueOf(cur.event.key()));
+                long curKey = cur.event.key();
+                boolean stillReferenced = (!prev.isInserted && prev.event != null && prev.event.key() == curKey);
+                if (!stillReferenced) {
+                    for (int k = 0; k < eventSpans.size(); k++) {
+                        if (k == idx) continue;
+                        EventSpan other = eventSpans.get(k);
+                        if (!other.isInserted && other.event != null && other.event.key() == curKey) {
+                            stillReferenced = true;
+                            break;
+                        }
+                    }
+                }
+                if (!stillReferenced) {
+                    removedEventKeys.add(Long.valueOf(curKey));
+                }
             }
             eventSpans.remove(idx);
             lastRemovedOffset = -1;
@@ -940,7 +954,7 @@ public class TextPreviewPanel extends JPanel {
             long nextTick = cur.tick;
             for (int j = idx + 1; j < eventSpans.size(); j++) {
                 EventSpan nxt = eventSpans.get(j);
-                if (nxt.trackIndex == cur.trackIndex && nxt.tick > cur.tick) {
+                if (nxt.trackIndex == cur.trackIndex) {
                     nextTick = nxt.tick;
                     break;
                 }
@@ -1035,10 +1049,10 @@ public class TextPreviewPanel extends JPanel {
             Map<Long, StringBuilder> groupedText = new LinkedHashMap<Long, StringBuilder>();
             Map<Long, StringBuilder> groupedOrig = new LinkedHashMap<Long, StringBuilder>();
             Map<Long, Boolean> groupedIsWordBox = new LinkedHashMap<Long, Boolean>();
-            Map<Long, List<long[]>> groupedWbNewHl = new LinkedHashMap<Long, List<long[]>>();
-            Map<Long, List<long[]>> groupedWbOrigHl = new LinkedHashMap<Long, List<long[]>>();
-            Map<Long, Integer> groupedWbCumNew = new LinkedHashMap<Long, Integer>();
-            Map<Long, Integer> groupedWbCumOrig = new LinkedHashMap<Long, Integer>();
+            Map<Long, List<String>> groupedWbSegs = new LinkedHashMap<Long, List<String>>();
+            Map<Long, List<Long>> groupedWbTicks = new LinkedHashMap<Long, List<Long>>();
+            Map<Long, List<String>> groupedWbOrigSegs = new LinkedHashMap<Long, List<String>>();
+            Map<Long, List<Long>> groupedWbOrigTicks = new LinkedHashMap<Long, List<Long>>();
             Map<Long, Boolean> groupedWbHasInserted = new LinkedHashMap<Long, Boolean>();
 
             for (int i = 0; i < count; i++) {
@@ -1057,7 +1071,8 @@ public class TextPreviewPanel extends JPanel {
                     Long key = isWbInserted
                             ? Long.valueOf((((long) span.trackIndex) << 32) | (span.anchorEventIndex & 0xFFFFFFFFL))
                             : Long.valueOf(span.event.key());
-                    boolean isWb = isWbInserted || (span.event != null && span.event.metaType == MidiFixer.META_WORDBOX);
+                    boolean isWb = isWbInserted
+                            || (span.event != null && span.event.metaType == MidiFixer.META_WORDBOX && !span.event.chord);
                     StringBuilder cur = groupedText.get(key);
                     if (cur == null) {
                         cur = new StringBuilder();
@@ -1065,10 +1080,10 @@ public class TextPreviewPanel extends JPanel {
                         groupedOrig.put(key, new StringBuilder());
                         groupedIsWordBox.put(key, Boolean.valueOf(isWb));
                         if (isWb) {
-                            groupedWbNewHl.put(key, new ArrayList<long[]>());
-                            groupedWbOrigHl.put(key, new ArrayList<long[]>());
-                            groupedWbCumNew.put(key, Integer.valueOf(0));
-                            groupedWbCumOrig.put(key, Integer.valueOf(0));
+                            groupedWbSegs.put(key, new ArrayList<String>());
+                            groupedWbTicks.put(key, new ArrayList<Long>());
+                            groupedWbOrigSegs.put(key, new ArrayList<String>());
+                            groupedWbOrigTicks.put(key, new ArrayList<Long>());
                             groupedWbHasInserted.put(key, Boolean.FALSE);
                         }
                     }
@@ -1079,21 +1094,11 @@ public class TextPreviewPanel extends JPanel {
                         groupedWbHasInserted.put(key, Boolean.TRUE);
                     }
                     if (isWb) {
-                        String visSeg = stripTrailingNewlines(seg);
-                        int visLen = MidiFixer.encodeEditedText(visSeg).length;
-                        int cumNew = groupedWbCumNew.get(key).intValue() + visLen;
-                        groupedWbCumNew.put(key, Integer.valueOf(cumNew));
-                        if (visLen > 0) {
-                            groupedWbNewHl.get(key).add(new long[]{span.tick, Math.min(126, cumNew)});
-                        }
+                        groupedWbSegs.get(key).add(seg);
+                        groupedWbTicks.get(key).add(Long.valueOf(span.tick));
                         if (!isWbInserted) {
-                            String visOrig = stripTrailingNewlines(span.originalText);
-                            int origVisLen = MidiFixer.encodeEditedText(visOrig).length;
-                            int cumOrig = groupedWbCumOrig.get(key).intValue() + origVisLen;
-                            groupedWbCumOrig.put(key, Integer.valueOf(cumOrig));
-                            if (origVisLen > 0) {
-                                groupedWbOrigHl.get(key).add(new long[]{span.tick, Math.min(126, cumOrig)});
-                            }
+                            groupedWbOrigSegs.get(key).add(span.originalText);
+                            groupedWbOrigTicks.get(key).add(Long.valueOf(span.tick));
                         }
                     }
                 }
@@ -1107,12 +1112,12 @@ public class TextPreviewPanel extends JPanel {
                     overrides.put(key, MidiFixer.encodeEditedText(combined));
                 }
                 if (Boolean.TRUE.equals(groupedIsWordBox.get(key))) {
-                    List<long[]> newHl = groupedWbNewHl.get(key);
-                    List<long[]> origHl = groupedWbOrigHl.get(key);
+                    List<long[]> newHl = buildWordBoxHighlights(groupedWbSegs.get(key), groupedWbTicks.get(key));
+                    List<long[]> origHl = buildWordBoxHighlights(groupedWbOrigSegs.get(key), groupedWbOrigTicks.get(key));
                     boolean hlChanged = Boolean.TRUE.equals(groupedWbHasInserted.get(key))
                             || textChanged
                             || !highlightsEqual(newHl, origHl);
-                    if (hlChanged && newHl != null && !newHl.isEmpty()) {
+                    if (hlChanged && !newHl.isEmpty()) {
                         wbHighlightsOverride.put(key, newHl);
                     }
                 }
@@ -1137,6 +1142,33 @@ public class TextPreviewPanel extends JPanel {
             return true;
         }
         return false;
+    }
+
+    private static List<long[]> buildWordBoxHighlights(List<String> segs, List<Long> ticks) {
+        List<long[]> result = new ArrayList<long[]>();
+        if (segs == null || ticks == null || segs.isEmpty()) {
+            return result;
+        }
+        StringBuilder all = new StringBuilder();
+        for (String seg : segs) {
+            all.append(seg);
+        }
+        int totalEncoded = MidiFixer.encodeEditedText(all.toString()).length;
+        int visibleTotal = MidiFixer.encodeEditedText(stripTrailingNewlines(all.toString())).length;
+        int cum = 0;
+        for (int i = 0; i < segs.size(); i++) {
+            int segLen = MidiFixer.encodeEditedText(segs.get(i)).length;
+            int prevVis = Math.min(cum, visibleTotal);
+            cum += segLen;
+            int nextVis = Math.min(cum, visibleTotal);
+            if (nextVis > prevVis) {
+                result.add(new long[]{ticks.get(i).longValue(), Math.min(126, nextVis)});
+            }
+        }
+        if (totalEncoded == 0) {
+            result.clear();
+        }
+        return result;
     }
 
     private static String stripTrailingNewlines(String s) {

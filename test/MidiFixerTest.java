@@ -1944,6 +1944,41 @@ public class MidiFixerTest {
                     "Line 2 syllable 1 must remain 'bel'");
             assertEquals("lo", new String(afterEdit.afterEvents.get(4).payload, StandardCharsets.ISO_8859_1),
                     "Line 2 syllable 2 must remain 'lo'");
+
+            // Also verify deleting line 0 completely removes its 00 08 sync & CC 31 without shifting line 1
+            final byte[][] stagedAfterDel = new byte[1][];
+            javax.swing.SwingUtilities.invokeAndWait(() -> {
+                try {
+                    TextPreviewPanel panel = new TextPreviewPanel();
+                    panel.setSaveHandler((file, bytes) -> {
+                        stagedAfterDel[0] = bytes;
+                        return true;
+                    });
+                    panel.showPreview(tmp, preview);
+                    java.lang.reflect.Field paneField = TextPreviewPanel.class.getDeclaredField("afterPane");
+                    paneField.setAccessible(true);
+                    javax.swing.JTextPane afterPane = (javax.swing.JTextPane) paneField.get(panel);
+                    javax.swing.text.AbstractDocument doc = (javax.swing.text.AbstractDocument) afterPane.getDocument();
+                    String txt = doc.getText(0, doc.getLength());
+                    int nl = txt.indexOf('\n');
+                    doc.remove(0, nl + 1);
+                    assertTrue(panel.applyPendingEdits(), "Apply after deleting WORDBOX line 0 should succeed");
+                } catch (Throwable t) {
+                    edtErr[0] = t;
+                }
+            });
+            if (edtErr[0] != null) {
+                if (edtErr[0] instanceof Exception) throw (Exception) edtErr[0];
+                if (edtErr[0] instanceof Error) throw (Error) edtErr[0];
+                throw new RuntimeException(edtErr[0]);
+            }
+            MidiFixer.PreviewData afterDel = MidiFixer.buildPreviewWithStagedAfter(smf, stagedAfterDel[0], wbOpts);
+            assertEquals("bello", afterDel.afterText, "Deleting line 0 must leave line 1 text intact");
+            assertEquals(2, afterDel.afterEvents.size(), "Deleting line 0 must preserve line 1's 2 syllables");
+            assertEquals("bel", new String(afterDel.afterEvents.get(0).payload, StandardCharsets.ISO_8859_1),
+                    "Line 1 syllable 1 must remain 'bel'");
+            assertEquals("lo", new String(afterDel.afterEvents.get(1).payload, StandardCharsets.ISO_8859_1),
+                    "Line 1 syllable 2 must remain 'lo'");
         } finally {
             Files.deleteIfExists(tmp);
         }
