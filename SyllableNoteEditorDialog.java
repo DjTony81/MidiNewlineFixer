@@ -86,6 +86,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private static final int ROW_HEIGHT = 14;
     private static final int KEY_WIDTH = 46;
     private static final int RULER_HEIGHT = 24;
+    private static final long MAX_MIDI_VLQ_TICK = 0x0FFFFFFFL;
 
     private static final class SyllableRow {
         final int trackIndex;
@@ -782,9 +783,11 @@ public class SyllableNoteEditorDialog extends JDialog {
         bg.add(rbStart);
         bg.add(rbEnd);
         bg.add(rbCustom);
+        long maxTick = Math.min(MAX_MIDI_VLQ_TICK, Math.max(endTick + timingInfo.ppqn * 32L, 1000000L));
+        long initTick = Math.min(maxTick, Math.max(0L, customTick));
         JSpinner spnTick = new JSpinner(new SpinnerNumberModel(
-                Long.valueOf(Math.max(0L, customTick)), Long.valueOf(0L),
-                Long.valueOf(Math.max(endTick + timingInfo.ppqn * 32L, 1000000L)),
+                Long.valueOf(initTick), Long.valueOf(0L),
+                Long.valueOf(maxTick),
                 Long.valueOf(Math.max(1L, timingInfo.ppqn / 4))));
         spnTick.setEnabled(rbCustom.isSelected());
         rbStart.addActionListener(e -> spnTick.setEnabled(false));
@@ -834,7 +837,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (appendNewline && !fullText.endsWith("\n")) {
             fullText = fullText + "\n";
         }
-        long safeTick = Math.max(0L, tick);
+        long safeTick = Math.min(MAX_MIDI_VLQ_TICK, Math.max(0L, tick));
         SyllableRow newRow = new SyllableRow(defaultLyricTrackIndex, safeTick, fullText, true);
         int insertIdx = syllables.size();
         for (int i = 0; i < syllables.size(); i++) {
@@ -1549,6 +1552,8 @@ public class SyllableNoteEditorDialog extends JDialog {
                     long parsed = Long.parseLong(aValue.toString().trim());
                     if (parsed < 0L) {
                         parsed = 0L;
+                    } else if (parsed > MAX_MIDI_VLQ_TICK) {
+                        parsed = MAX_MIDI_VLQ_TICK;
                     }
                     if (parsed != r.tick) {
                         r.tick = parsed;
