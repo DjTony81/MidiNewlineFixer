@@ -493,9 +493,10 @@ public class MidiNewlineFixer extends JFrame {
                         if (java.nio.file.Files.exists(p)) {
                             saveLastDirectory(p.toFile());
                             saveLastSourcePath(txt);
+                            resultsTable.clearSelection();
+                            updateFixButtonLabel();
                         }
                         if (java.nio.file.Files.isRegularFile(p)) {
-                            resultsTable.clearSelection();
                             updatePreview(p);
                         }
                     } catch (java.nio.file.InvalidPathException ignored) {}
@@ -616,6 +617,7 @@ public class MidiNewlineFixer extends JFrame {
             sourceField.setText(f.getAbsolutePath());
             saveLastSourcePath(f.getAbsolutePath());
             resultsTable.clearSelection();
+            updateFixButtonLabel();
             updatePreview(f.toPath());
         }
     }
@@ -640,6 +642,8 @@ public class MidiNewlineFixer extends JFrame {
             targetField.setText(d.getAbsolutePath());
             if (targetField == sourceField) {
                 saveLastSourcePath(d.getAbsolutePath());
+                resultsTable.clearSelection();
+                updateFixButtonLabel();
             } else if (targetField == outputDirField) {
                 saveLastOutputDir(d.getAbsolutePath());
             }
@@ -662,9 +666,12 @@ public class MidiNewlineFixer extends JFrame {
                             if (files.size() == 1) {
                                 sourceField.setText(first.getAbsolutePath());
                                 saveLastSourcePath(first.getAbsolutePath());
-                                if (first.isFile() && !busy) {
+                                if (!busy) {
                                     resultsTable.clearSelection();
-                                    updatePreview(first.toPath());
+                                    updateFixButtonLabel();
+                                    if (first.isFile()) {
+                                        updatePreview(first.toPath());
+                                    }
                                 }
                             } else {
                                 StringBuilder sb = new StringBuilder();
@@ -673,6 +680,10 @@ public class MidiNewlineFixer extends JFrame {
                                     sb.append(files.get(i).getAbsolutePath());
                                 }
                                 sourceField.setText(sb.toString());
+                                if (!busy) {
+                                    resultsTable.clearSelection();
+                                    updateFixButtonLabel();
+                                }
                             }
                             statusLabel.setText("Selezionato via Drag & Drop: " + files.size()
                                     + (files.size() == 1 ? " elemento." : " elementi."));
