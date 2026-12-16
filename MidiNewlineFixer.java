@@ -59,7 +59,6 @@ public class MidiNewlineFixer extends JFrame {
     private final JCheckBox chkText = new JCheckBox("Text (FF 01)", true);
     private final JCheckBox chkCrossEvent = new JCheckBox("Anche tra eventi consecutivi", true);
     private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
-    private final JCheckBox chkBackup = new JCheckBox("Crea backup (.bak)", true);
     private final JCheckBox chkAutoNewline = new JCheckBox("A capo automatici (testo senza a capo)", false);
     private final JCheckBox chkUppercase = new JCheckBox("Tutto maiuscolo", false);
     private final JSpinner spnMaxChars = new JSpinner(new SpinnerNumberModel(36, 10, 120, 2));
@@ -240,14 +239,26 @@ public class MidiNewlineFixer extends JFrame {
     private CommandLine.FileEntry previewedEntry;
     private boolean busy = false;
 
+    private static final class SelectedRow {
+        final int modelRow;
+        final CommandLine.FileEntry entry;
+
+        SelectedRow(int modelRow, CommandLine.FileEntry entry) {
+            this.modelRow = modelRow;
+            this.entry = entry;
+        }
+    }
+
     private static final class RowResult {
+        final int modelRow;
         final CommandLine.FileEntry entry;
         final String file;
         final String status;
         final int fixes;
         final String details;
 
-        RowResult(CommandLine.FileEntry entry, String file, String status, int fixes, String details) {
+        RowResult(int modelRow, CommandLine.FileEntry entry, String file, String status, int fixes, String details) {
+            this.modelRow = modelRow;
             this.entry = entry;
             this.file = file;
             this.status = status;
@@ -276,7 +287,7 @@ public class MidiNewlineFixer extends JFrame {
         resultsTable = new JTable(tableModel);
         resultsTable.setFillsViewportHeight(true);
         resultsTable.setAutoCreateRowSorter(true);
-        resultsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        resultsTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         resultsTable.setRowHeight(22);
         resultsTable.getColumnModel().getColumn(0).setPreferredWidth(380);
         resultsTable.getColumnModel().getColumn(1).setPreferredWidth(115);
@@ -375,7 +386,6 @@ public class MidiNewlineFixer extends JFrame {
         chkText.setToolTipText("Correggi i meta-eventi Text (FF 01)");
         chkCrossEvent.setToolTipText("Unisci anche gli a capo 0D/0A divisi tra la fine di un evento e l'inizio del successivo");
         chkRecursive.setToolTipText("Scansiona anche tutte le sottocartelle");
-        chkBackup.setToolTipText("Crea una copia .bak del file originale prima di sovrascriverlo sul posto");
         extField.setToolTipText("Estensioni da includere nelle cartelle, separate da virgola (* = tutti i file)");
         chkAutoNewline.setToolTipText("Inserisce automaticamente 0D quando una riga supera il limite caratteri o c'e' una pausa lunga tra due sillabe/note");
         spnMaxChars.setToolTipText("Lunghezza massima della riga in caratteri prima di andare a capo (rispettando i confini di parola)");
@@ -408,7 +418,6 @@ public class MidiNewlineFixer extends JFrame {
 
         JPanel fileRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         fileRow.add(chkRecursive);
-        fileRow.add(chkBackup);
         fileRow.add(new JLabel("Estensioni:"));
         extField.setColumns(20);
         fileRow.add(extField);
@@ -464,12 +473,14 @@ public class MidiNewlineFixer extends JFrame {
             rowEntries.clear();
             previewedEntry = null;
             previewPanel.clearPreview();
+            updateFixButtonLabel();
             progressBar.setValue(0);
             progressBar.setString("");
             statusLabel.setText("Lista pulita.");
         });
         resultsTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && !busy) {
+                updateFixButtonLabel();
                 previewSelectedRow();
             }
         });
@@ -482,9 +493,10 @@ public class MidiNewlineFixer extends JFrame {
                         if (java.nio.file.Files.exists(p)) {
                             saveLastDirectory(p.toFile());
                             saveLastSourcePath(txt);
+                            resultsTable.clearSelection();
+                            updateFixButtonLabel();
                         }
                         if (java.nio.file.Files.isRegularFile(p)) {
-                            resultsTable.clearSelection();
                             updatePreview(p);
                         }
                     } catch (java.nio.file.InvalidPathException ignored) {}
@@ -605,6 +617,7 @@ public class MidiNewlineFixer extends JFrame {
             sourceField.setText(f.getAbsolutePath());
             saveLastSourcePath(f.getAbsolutePath());
             resultsTable.clearSelection();
+            updateFixButtonLabel();
             updatePreview(f.toPath());
         }
     }
@@ -629,6 +642,8 @@ public class MidiNewlineFixer extends JFrame {
             targetField.setText(d.getAbsolutePath());
             if (targetField == sourceField) {
                 saveLastSourcePath(d.getAbsolutePath());
+                resultsTable.clearSelection();
+                updateFixButtonLabel();
             } else if (targetField == outputDirField) {
                 saveLastOutputDir(d.getAbsolutePath());
             }
@@ -651,9 +666,12 @@ public class MidiNewlineFixer extends JFrame {
                             if (files.size() == 1) {
                                 sourceField.setText(first.getAbsolutePath());
                                 saveLastSourcePath(first.getAbsolutePath());
-                                if (first.isFile() && !busy) {
+                                if (!busy) {
                                     resultsTable.clearSelection();
-                                    updatePreview(first.toPath());
+                                    updateFixButtonLabel();
+                                    if (first.isFile()) {
+                                        updatePreview(first.toPath());
+                                    }
                                 }
                             } else {
                                 StringBuilder sb = new StringBuilder();
@@ -662,6 +680,10 @@ public class MidiNewlineFixer extends JFrame {
                                     sb.append(files.get(i).getAbsolutePath());
                                 }
                                 sourceField.setText(sb.toString());
+                                if (!busy) {
+                                    resultsTable.clearSelection();
+                                    updateFixButtonLabel();
+                                }
                             }
                             statusLabel.setText("Selezionato via Drag & Drop: " + files.size()
                                     + (files.size() == 1 ? " elemento." : " elementi."));
@@ -672,14 +694,36 @@ public class MidiNewlineFixer extends JFrame {
         }, true);
     }
 
-    private void startProcessing(final boolean dryRun) {
-        String srcText = sourceField.getText().trim();
-        if (srcText.isEmpty()) {
-            JOptionPane.showMessageDialog(this,
-                    "Seleziona prima un file o una cartella sorgente.",
-                    APP_TITLE, JOptionPane.WARNING_MESSAGE);
-            return;
+    private void updateFixButtonLabel() {
+        int selCount = resultsTable.getSelectedRowCount();
+        if (selCount > 0) {
+            btnFix.setText(selCount == 1
+                    ? "Correggi selezionato (1)"
+                    : "Correggi selezionati (" + selCount + ")");
+            btnFix.setToolTipText("Salva le modifiche solo per "
+                    + (selCount == 1 ? "il file selezionato" : "i " + selCount + " file selezionati")
+                    + " nella tabella Risultati");
+        } else {
+            btnFix.setText("Correggi");
+            btnFix.setToolTipText("Corregge i file eliminando i doppi a capo e gli a capo iniziali");
         }
+    }
+
+    private List<SelectedRow> getSelectedResultRows() {
+        int[] viewRows = resultsTable.getSelectedRows();
+        List<SelectedRow> selected = new ArrayList<SelectedRow>(viewRows.length);
+        for (int viewRow : viewRows) {
+            if (viewRow >= 0 && viewRow < resultsTable.getRowCount()) {
+                int modelRow = resultsTable.convertRowIndexToModel(viewRow);
+                if (modelRow >= 0 && modelRow < rowEntries.size()) {
+                    selected.add(new SelectedRow(modelRow, rowEntries.get(modelRow)));
+                }
+            }
+        }
+        return selected;
+    }
+
+    private void startProcessing(final boolean dryRun) {
         if (!chkLyric.isSelected() && !chkText.isSelected()
                 && selectedInputSource() != MidiFixer.InputLyricSource.WORDBOX) {
             JOptionPane.showMessageDialog(this,
@@ -688,36 +732,50 @@ public class MidiNewlineFixer extends JFrame {
             return;
         }
 
+        final List<SelectedRow> selectedOnly = (!dryRun && resultsTable.getSelectedRowCount() > 0)
+                ? getSelectedResultRows()
+                : null;
+        final boolean fixSelectedOnly = (selectedOnly != null && !selectedOnly.isEmpty());
+
         final List<Path> inputs = new ArrayList<Path>();
-        boolean addedSingle = false;
-        try {
-            Path singlePath = Paths.get(srcText);
-            if (java.nio.file.Files.exists(singlePath)) {
-                inputs.add(singlePath);
-                addedSingle = true;
+        if (!fixSelectedOnly) {
+            String srcText = sourceField.getText().trim();
+            if (srcText.isEmpty()) {
+                JOptionPane.showMessageDialog(this,
+                        "Seleziona prima un file o una cartella sorgente.",
+                        APP_TITLE, JOptionPane.WARNING_MESSAGE);
+                return;
             }
-        } catch (java.nio.file.InvalidPathException ignored) {}
-        if (!addedSingle) {
-            for (String part : srcText.split(";")) {
-                String trimmed = part.trim();
-                if (!trimmed.isEmpty()) {
-                    try {
-                        inputs.add(Paths.get(trimmed));
-                    } catch (java.nio.file.InvalidPathException ex) {
-                        JOptionPane.showMessageDialog(this,
-                                "Percorso non valido: " + trimmed,
-                                APP_TITLE, JOptionPane.ERROR_MESSAGE);
-                        return;
+            boolean addedSingle = false;
+            try {
+                Path singlePath = Paths.get(srcText);
+                if (java.nio.file.Files.exists(singlePath)) {
+                    inputs.add(singlePath);
+                    addedSingle = true;
+                }
+            } catch (java.nio.file.InvalidPathException ignored) {}
+            if (!addedSingle) {
+                for (String part : srcText.split(";")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty()) {
+                        try {
+                            inputs.add(Paths.get(trimmed));
+                        } catch (java.nio.file.InvalidPathException ex) {
+                            JOptionPane.showMessageDialog(this,
+                                    "Percorso non valido: " + trimmed,
+                                    APP_TITLE, JOptionPane.ERROR_MESSAGE);
+                            return;
+                        }
                     }
                 }
             }
-        }
-        if (inputs.isEmpty()) {
-            return;
-        }
-        saveLastDirectory(inputs.get(0).toFile());
-        if (addedSingle) {
-            saveLastSourcePath(srcText);
+            if (inputs.isEmpty()) {
+                return;
+            }
+            saveLastDirectory(inputs.get(0).toFile());
+            if (addedSingle) {
+                saveLastSourcePath(srcText);
+            }
         }
         saveLastOutputDir(outputDirField.getText().trim());
 
@@ -731,14 +789,19 @@ public class MidiNewlineFixer extends JFrame {
         if (!confirmDiscardPreviewEdits()) {
             return;
         }
-        tableModel.setRowCount(0);
-        rowEntries.clear();
-        previewedEntry = null;
-        previewPanel.clearPreview();
+        if (!fixSelectedOnly) {
+            tableModel.setRowCount(0);
+            rowEntries.clear();
+            previewedEntry = null;
+            previewPanel.clearPreview();
+            updateFixButtonLabel();
+        }
         setBusy(true);
-        progressBar.setIndeterminate(true);
-        progressBar.setString("Ricerca file...");
-        statusLabel.setText("Scansione dei file in corso...");
+        progressBar.setIndeterminate(!fixSelectedOnly);
+        progressBar.setString(fixSelectedOnly ? "Salvataggio selezionati..." : "Ricerca file...");
+        statusLabel.setText(fixSelectedOnly
+                ? "Salvataggio dei " + selectedOnly.size() + " file selezionati in corso..."
+                : "Scansione dei file in corso...");
 
         activeWorker = new SwingWorker<Void, RowResult>() {
             private int totalFiles = 0;
@@ -751,15 +814,23 @@ public class MidiNewlineFixer extends JFrame {
 
             @Override
             protected Void doInBackground() {
-                List<CommandLine.FileEntry> entries;
-                try {
-                    entries = CommandLine.collectFiles(inputs, recursive, extensions);
-                } catch (IOException e) {
-                    fatalError = e.getMessage();
-                    return null;
+                List<SelectedRow> workItems = new ArrayList<SelectedRow>();
+                if (fixSelectedOnly) {
+                    workItems.addAll(selectedOnly);
+                } else {
+                    List<CommandLine.FileEntry> entries;
+                    try {
+                        entries = CommandLine.collectFiles(inputs, recursive, extensions);
+                    } catch (IOException e) {
+                        fatalError = e.getMessage();
+                        return null;
+                    }
+                    for (CommandLine.FileEntry entry : entries) {
+                        workItems.add(new SelectedRow(-1, entry));
+                    }
                 }
 
-                totalFiles = entries.size();
+                totalFiles = workItems.size();
                 SwingUtilities.invokeLater(() -> {
                     progressBar.setIndeterminate(false);
                     progressBar.setMaximum(Math.max(1, totalFiles));
@@ -767,10 +838,12 @@ public class MidiNewlineFixer extends JFrame {
                 });
 
                 java.util.Set<Path> usedOutputs = new java.util.HashSet<Path>();
-                for (CommandLine.FileEntry entry : entries) {
+                for (SelectedRow item : workItems) {
                     if (isCancelled()) {
                         break;
                     }
+                    CommandLine.FileEntry entry = item.entry;
+                    int modelRow = item.modelRow;
                     String displayPath = (entry.baseDir != null)
                             ? entry.baseDir.relativize(entry.inputFile).toString()
                             : entry.inputFile.getFileName().toString();
@@ -778,7 +851,7 @@ public class MidiNewlineFixer extends JFrame {
                         Path outPath = entry.resolveOutput(outDir);
                         if (outPath != null && !usedOutputs.add(outPath.toAbsolutePath().normalize())) {
                             errorFiles++;
-                            publish(new RowResult(entry, displayPath, "Errore", 0,
+                            publish(new RowResult(modelRow, entry, displayPath, "Errore", 0,
                                     "Conflitto di destinazione in output: " + outPath));
                             processedFiles++;
                             final int done = processedFiles;
@@ -794,24 +867,24 @@ public class MidiNewlineFixer extends JFrame {
                         }
                         if (!res.validMidi) {
                             errorFiles++;
-                            publish(new RowResult(entry, displayPath, "Errore", 0, res.error));
+                            publish(new RowResult(modelRow, entry, displayPath, "Errore", 0, res.error));
                         } else if (res.modified()) {
                             affectedFiles++;
                             totalFixes += res.totalFixes();
                             String status = dryRun ? "Da correggere" : "Corretto";
-                            publish(new RowResult(entry, displayPath, status, res.totalFixes(),
+                            publish(new RowResult(modelRow, entry, displayPath, status, res.totalFixes(),
                                     CommandLine.formatDetails(res)));
                         } else if (res.wordBoxQuestionMarks) {
-                            publish(new RowResult(entry, displayPath, "WORDBOX (?)", 0,
+                            publish(new RowResult(modelRow, entry, displayPath, "WORDBOX (?)", 0,
                                     "WORDBOX mascherato con '?' (usa 'Incastra testo WORDBOX...')"
                                             + (res.riffMidi ? " [RIFF-MIDI]" : "")));
                         } else {
-                            publish(new RowResult(entry, displayPath, "OK", 0,
+                            publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
                                     res.riffMidi ? "Nessun doppio a capo [RIFF-MIDI]" : "Nessun doppio a capo"));
                         }
                     } catch (IOException e) {
                         errorFiles++;
-                        publish(new RowResult(entry, displayPath, "Errore", 0, e.getMessage()));
+                        publish(new RowResult(modelRow, entry, displayPath, "Errore", 0, e.getMessage()));
                     }
 
                     processedFiles++;
@@ -827,8 +900,14 @@ public class MidiNewlineFixer extends JFrame {
             @Override
             protected void process(List<RowResult> chunks) {
                 for (RowResult r : chunks) {
-                    rowEntries.add(r.entry);
-                    tableModel.addRow(new Object[]{r.file, r.status, Integer.valueOf(r.fixes), r.details});
+                    if (r.modelRow >= 0 && r.modelRow < tableModel.getRowCount()) {
+                        tableModel.setValueAt(r.status, r.modelRow, 1);
+                        tableModel.setValueAt(Integer.valueOf(r.fixes), r.modelRow, 2);
+                        tableModel.setValueAt(r.details, r.modelRow, 3);
+                    } else {
+                        rowEntries.add(r.entry);
+                        tableModel.addRow(new Object[]{r.file, r.status, Integer.valueOf(r.fixes), r.details});
+                    }
                 }
             }
 
@@ -849,7 +928,9 @@ public class MidiNewlineFixer extends JFrame {
                     statusLabel.setText("Nessun file corrispondente trovato.");
                     return;
                 }
-                String state = isCancelled() ? "Interrotto" : (dryRun ? "Analisi completata" : "Completato");
+                String state = isCancelled() ? "Interrotto"
+                        : (dryRun ? "Analisi completata"
+                        : (fixSelectedOnly ? "Completato (selezionati)" : "Completato"));
                 String affectedLabel = dryRun ? "da correggere" : "corretti";
                 statusLabel.setText(state + " — Totale: " + processedFiles + "/" + totalFiles
                         + " | " + affectedLabel + ": " + affectedFiles
@@ -857,12 +938,13 @@ public class MidiNewlineFixer extends JFrame {
                         + (wordBoxQFiles > 0 ? " | WORDBOX (?): " + wordBoxQFiles : "")
                         + " | Errori: " + errorFiles);
                 if (resultsTable.getRowCount() > 0) {
-                    if (resultsTable.getSelectedRow() < 0) {
+                    if (!fixSelectedOnly && resultsTable.getSelectedRow() < 0) {
                         resultsTable.setRowSelectionInterval(0, 0);
                     } else {
-                        previewSelectedRow();
+                        previewSelectedRow(true);
                     }
                 }
+                updateFixButtonLabel();
             }
         };
         activeWorker.execute();
@@ -909,7 +991,7 @@ public class MidiNewlineFixer extends JFrame {
         options.outputFormat = selectedOutputFormat();
         options.uppercaseOutput = chkUppercase.isSelected();
         options.dryRun = dryRun;
-        options.createBackup = chkBackup.isSelected();
+        options.createBackup = false;
         return options;
     }
 
@@ -924,9 +1006,15 @@ public class MidiNewlineFixer extends JFrame {
                 : new CommandLine.FileEntry(file, null);
         Path outPath = entry.resolveOutput(outDir);
         try {
-            MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, chkBackup.isSelected());
+            MidiFixer.saveBytesToFile(file, outPath, editedMidiBytes, false);
             Path savedTarget = (outPath != null) ? outPath : file;
             statusLabel.setText("Modifiche salvate in: " + savedTarget.toAbsolutePath());
+            for (int i = 0; i < rowEntries.size() && i < tableModel.getRowCount(); i++) {
+                if (rowEntries.get(i).inputFile.equals(file)) {
+                    tableModel.setValueAt("Corretto", i, 1);
+                    break;
+                }
+            }
             updatePreview(new CommandLine.FileEntry(savedTarget, (outPath != null) ? null : entry.baseDir), true);
             return true;
         } catch (IOException ex) {
@@ -938,11 +1026,22 @@ public class MidiNewlineFixer extends JFrame {
     }
 
     private void previewSelectedRow() {
-        int viewRow = resultsTable.getSelectedRow();
-        if (viewRow >= 0) {
+        previewSelectedRow(false);
+    }
+
+    private void previewSelectedRow(boolean force) {
+        int viewRow = resultsTable.getSelectionModel().getLeadSelectionIndex();
+        if (viewRow < 0 || viewRow >= resultsTable.getRowCount() || !resultsTable.isRowSelected(viewRow)) {
+            viewRow = resultsTable.getSelectedRow();
+        }
+        if (viewRow >= 0 && viewRow < resultsTable.getRowCount()) {
             int modelRow = resultsTable.convertRowIndexToModel(viewRow);
             if (modelRow >= 0 && modelRow < rowEntries.size()) {
-                updatePreview(rowEntries.get(modelRow));
+                CommandLine.FileEntry target = rowEntries.get(modelRow);
+                if (!force && previewedEntry != null && target.inputFile.equals(previewedEntry.inputFile)) {
+                    return;
+                }
+                updatePreview(target, force);
             }
         }
     }
@@ -1009,13 +1108,14 @@ public class MidiNewlineFixer extends JFrame {
         chkText.setEnabled(!busy);
         chkCrossEvent.setEnabled(!busy);
         chkRecursive.setEnabled(!busy);
-        chkBackup.setEnabled(!busy);
         chkAutoNewline.setEnabled(!busy);
         spnMaxChars.setEnabled(!busy && chkAutoNewline.isSelected());
         spnGapMs.setEnabled(!busy && chkAutoNewline.isSelected());
         cmbInputSource.setEnabled(!busy);
         cmbOutputFormat.setEnabled(!busy);
         chkUppercase.setEnabled(!busy);
+        resultsTable.setEnabled(!busy);
+        previewPanel.setEditingLocked(busy);
     }
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {
