@@ -3,13 +3,16 @@ import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Insets;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -59,6 +62,7 @@ public class TextPreviewPanel extends JPanel {
     private final JCheckBox chkWrap = new JCheckBox("A capo automatico", false);
     private final JButton btnWordBoxFit = new JButton("Incastra testo WORDBOX...");
     private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
+    private final JButton btnUndo = new JButton("Undo");
     private final JButton btnSaveEdits = new JButton("Salva modifiche");
 
     private final JTextArea beforeArea = new JTextArea();
@@ -74,13 +78,29 @@ public class TextPreviewPanel extends JPanel {
     private Path currentFile;
     private MidiFixer.PreviewData currentPreview;
     private SaveHandler saveHandler;
+    private static final int MAX_UNDO_STEPS = 200;
     private final List<EventSpan> eventSpans = new ArrayList<EventSpan>();
     private final Set<Long> removedEventKeys = new LinkedHashSet<Long>();
+    private final Deque<EditSnapshot> undoStack = new ArrayDeque<EditSnapshot>();
     private boolean updatingDocument = false;
     private boolean highlightPending = false;
     private boolean dirty = false;
     private int lastRemovedOffset = -1;
     private int lastRemovedSpan = -1;
+
+    private static final class EditSnapshot {
+        final String text;
+        final List<EventSpan> spans;
+        final Set<Long> removedKeys;
+        final int caretPosition;
+
+        EditSnapshot(String text, List<EventSpan> spans, Set<Long> removedKeys, int caretPosition) {
+            this.text = text;
+            this.spans = spans;
+            this.removedKeys = removedKeys;
+            this.caretPosition = caretPosition;
+        }
+    }
 
     private static final class EventSpan {
         final MidiFixer.PreviewEvent event; // null for newly inserted (split) events
@@ -119,6 +139,13 @@ public class TextPreviewPanel extends JPanel {
 
         static EventSpan inserted(int trackIndex, long tick, int metaType, int anchorEventIndex, int start, int end) {
             return new EventSpan(trackIndex, tick, metaType, anchorEventIndex, start, end);
+        }
+
+        EventSpan copy() {
+            if (isInserted) {
+                return new EventSpan(trackIndex, tick, metaType, anchorEventIndex, start, end);
+            }
+            return new EventSpan(event, originalText, start, end);
         }
     }
 
@@ -161,6 +188,9 @@ public class TextPreviewPanel extends JPanel {
             @Override
             public void insertString(FilterBypass fb, int offset, String text, AttributeSet attr)
                     throws BadLocationException {
+                if (!updatingDocument && text != null && !text.isEmpty()) {
+                    pushUndoSnapshot(fb.getDocument());
+                }
                 super.insertString(fb, offset, text, attr);
                 if (!updatingDocument && text != null && !text.isEmpty()) {
                     int hint = (offset == lastRemovedOffset) ? lastRemovedSpan : -1;
@@ -172,6 +202,9 @@ public class TextPreviewPanel extends JPanel {
 
             @Override
             public void remove(FilterBypass fb, int offset, int length) throws BadLocationException {
+                if (!updatingDocument && length > 0) {
+                    pushUndoSnapshot(fb.getDocument());
+                }
                 int removedSpan = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
                 super.remove(fb, offset, length);
                 if (!updatingDocument && length > 0) {
@@ -184,6 +217,10 @@ public class TextPreviewPanel extends JPanel {
             @Override
             public void replace(FilterBypass fb, int offset, int length, String text, AttributeSet attrs)
                     throws BadLocationException {
+                boolean hasChange = (length > 0) || (text != null && !text.isEmpty());
+                if (!updatingDocument && hasChange) {
+                    pushUndoSnapshot(fb.getDocument());
+                }
                 int targetIdx = (!updatingDocument && length > 0) ? findSpanForReplace(offset) : -1;
                 super.replace(fb, offset, length, text, attrs);
                 if (!updatingDocument) {
@@ -243,6 +280,8 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
+        btnUndo.setToolTipText("Annulla l'ultima modifica non salvata nel pannello Dopo (Ctrl+Z)");
+        btnUndo.setEnabled(false);
         btnSaveEdits.setToolTipText("Salva nel file MIDI le modifiche fatte al testo nel pannello Dopo");
         btnSaveEdits.setEnabled(false);
 
@@ -257,6 +296,7 @@ public class TextPreviewPanel extends JPanel {
         });
         btnWordBoxFit.addActionListener(e -> openWordBoxFitDialog());
         btnNoteEditor.addActionListener(e -> openNoteEditor());
+        btnUndo.addActionListener(e -> undo());
         btnSaveEdits.addActionListener(e -> triggerSave());
 
         controls.add(chkShowChords);
@@ -264,11 +304,12 @@ public class TextPreviewPanel extends JPanel {
         controls.add(chkWrap);
         controls.add(btnWordBoxFit);
         controls.add(btnNoteEditor);
+        controls.add(btnUndo);
         controls.add(btnSaveEdits);
         topBar.add(controls, BorderLayout.EAST);
 
         JLabel shortcutHint = new JLabel(
-                "Scorciatoie pannello Dopo: Ctrl+Invio = dividi/unisci inizio sillaba | Alt+\u2190 / Alt+\u2192 = sposta confine sillaba");
+                "Scorciatoie pannello Dopo: Ctrl+Z = Undo | Ctrl+Invio = dividi/unisci inizio sillaba | Alt+\u2190 / Alt+\u2192 = sposta confine sillaba");
         shortcutHint.setForeground(new Color(95, 95, 95));
         shortcutHint.setFont(shortcutHint.getFont().deriveFont(Font.PLAIN, 11f));
 
@@ -304,6 +345,89 @@ public class TextPreviewPanel extends JPanel {
                 shiftSyllableBoundary(1);
             }
         });
+
+        int menuMask = InputEvent.CTRL_DOWN_MASK;
+        try {
+            menuMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        } catch (java.awt.HeadlessException ignored) {
+            menuMask = InputEvent.CTRL_DOWN_MASK;
+        }
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_Z, menuMask), "undoPreviewEdit");
+        am.put("undoPreviewEdit", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                undo();
+            }
+        });
+    }
+
+    public boolean canUndo() {
+        return !undoStack.isEmpty();
+    }
+
+    private void pushUndoSnapshot(javax.swing.text.Document doc) {
+        if (doc == null || currentPreview == null) {
+            return;
+        }
+        String text;
+        try {
+            text = doc.getText(0, doc.getLength());
+        } catch (BadLocationException e) {
+            return;
+        }
+        List<EventSpan> spansCopy = new ArrayList<EventSpan>(eventSpans.size());
+        for (EventSpan sp : eventSpans) {
+            spansCopy.add(sp.copy());
+        }
+        Set<Long> removedCopy = new LinkedHashSet<Long>(removedEventKeys);
+        int caret = Math.max(0, Math.min(afterPane.getCaretPosition(), text.length()));
+        undoStack.push(new EditSnapshot(text, spansCopy, removedCopy, caret));
+        while (undoStack.size() > MAX_UNDO_STEPS) {
+            undoStack.removeLast();
+        }
+    }
+
+    public boolean undo() {
+        if (undoStack.isEmpty() || currentPreview == null) {
+            return false;
+        }
+        EditSnapshot snap = undoStack.pop();
+        updatingDocument = true;
+        try {
+            StyledDocument doc = afterPane.getStyledDocument();
+            doc.remove(0, doc.getLength());
+            if (!snap.text.isEmpty()) {
+                doc.insertString(0, snap.text, normalAttr);
+            }
+            eventSpans.clear();
+            for (EventSpan sp : snap.spans) {
+                eventSpans.add(sp.copy());
+            }
+            removedEventKeys.clear();
+            removedEventKeys.addAll(snap.removedKeys);
+            lastRemovedOffset = -1;
+            lastRemovedSpan = -1;
+            applyFirstLetterHighlights();
+            int caret = Math.max(0, Math.min(snap.caretPosition, doc.getLength()));
+            afterPane.setCaretPosition(caret);
+        } catch (BadLocationException ignored) {
+        } finally {
+            updatingDocument = false;
+        }
+        boolean stillDirty = !undoStack.isEmpty();
+        dirty = stillDirty;
+        btnUndo.setEnabled(stillDirty);
+        btnSaveEdits.setEnabled(stillDirty && saveHandler != null && !eventSpans.isEmpty());
+        chkMarkers.setEnabled(!stillDirty);
+        chkShowChords.setEnabled(!stillDirty);
+        int lines = MidiFixer.countLines(afterPane.getText());
+        if (stillDirty) {
+            afterBorder.setTitle("Dopo (modificato * - " + lines + " righe)");
+        } else {
+            afterBorder.setTitle("Dopo (corretto - modificabile - " + lines + " righe)");
+        }
+        rightScroll.repaint();
+        return true;
     }
 
     public void setSaveHandler(SaveHandler handler) {
@@ -319,9 +443,11 @@ public class TextPreviewPanel extends JPanel {
         currentPreview = null;
         eventSpans.clear();
         removedEventKeys.clear();
+        undoStack.clear();
         dirty = false;
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
+        btnUndo.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -347,9 +473,11 @@ public class TextPreviewPanel extends JPanel {
         currentPreview = null;
         eventSpans.clear();
         removedEventKeys.clear();
+        undoStack.clear();
         dirty = false;
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
+        btnUndo.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -387,6 +515,8 @@ public class TextPreviewPanel extends JPanel {
         }
         btnWordBoxFit.setEnabled(hasWbQ);
         btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
+        undoStack.clear();
+        btnUndo.setEnabled(false);
         btnSaveEdits.setEnabled(false);
         chkMarkers.setEnabled(true);
         chkShowChords.setEnabled(true);
@@ -526,6 +656,7 @@ public class TextPreviewPanel extends JPanel {
         try {
             eventSpans.clear();
             removedEventKeys.clear();
+            undoStack.clear();
             lastRemovedOffset = -1;
             lastRemovedSpan = -1;
             StyledDocument doc = afterPane.getStyledDocument();
@@ -559,6 +690,7 @@ public class TextPreviewPanel extends JPanel {
         } finally {
             updatingDocument = false;
             dirty = false;
+            btnUndo.setEnabled(false);
             btnSaveEdits.setEnabled(false);
         }
     }
@@ -568,6 +700,7 @@ public class TextPreviewPanel extends JPanel {
             return;
         }
         dirty = true;
+        btnUndo.setEnabled(!undoStack.isEmpty());
         btnSaveEdits.setEnabled(saveHandler != null && !eventSpans.isEmpty());
         chkMarkers.setEnabled(false);
         chkShowChords.setEnabled(false);
@@ -727,6 +860,7 @@ public class TextPreviewPanel extends JPanel {
 
         // Merge with previous syllable if caret is at the start (or right on the red first visible char) of event idx > 0
         if (idx > 0 && (caret == cur.start || (firstVis >= 0 && caret == firstVis))) {
+            pushUndoSnapshot(doc);
             EventSpan prev = eventSpans.get(idx - 1);
             prev.end = cur.end;
             if (!cur.isInserted && cur.event != null) {
@@ -741,6 +875,7 @@ public class TextPreviewPanel extends JPanel {
 
         // Split current event at caret if caret splits it into two non-empty parts
         if (caret > cur.start && caret < cur.end) {
+            pushUndoSnapshot(doc);
             long nextTick = cur.tick;
             for (int j = idx + 1; j < eventSpans.size(); j++) {
                 EventSpan nxt = eventSpans.get(j);
@@ -778,12 +913,14 @@ public class TextPreviewPanel extends JPanel {
             if (left.end - left.start <= 1) {
                 return;
             }
+            pushUndoSnapshot(afterPane.getStyledDocument());
             left.end--;
             right.start--;
         } else if (delta > 0) {
             if (right.end - right.start <= 1) {
                 return;
             }
+            pushUndoSnapshot(afterPane.getStyledDocument());
             left.end++;
             right.start++;
         } else {
@@ -866,6 +1003,13 @@ public class TextPreviewPanel extends JPanel {
 
         byte[] editedBytes = MidiFixer.applyEditedEvents(
                 currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents);
-        saveHandler.onSaveEditedMidi(currentFile, editedBytes);
+        if (saveHandler.onSaveEditedMidi(currentFile, editedBytes)) {
+            undoStack.clear();
+            dirty = false;
+            btnUndo.setEnabled(false);
+            btnSaveEdits.setEnabled(false);
+            chkMarkers.setEnabled(true);
+            chkShowChords.setEnabled(true);
+        }
     }
 }
