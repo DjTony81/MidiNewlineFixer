@@ -6035,16 +6035,25 @@ public final class MidiFixer {
 
     public static byte[] replaceSyllables(byte[] data, Set<Long> removeEventKeys,
                                           int targetTrackIndex, List<SyllableSpec> newSyllables) {
+        return applySyllableEdits(data, Collections.<SyllableMove>emptyList(),
+                removeEventKeys, targetTrackIndex, newSyllables);
+    }
+
+    public static byte[] applySyllableEdits(byte[] data, List<SyllableMove> moves,
+                                            Set<Long> removeEventKeys, int targetTrackIndex,
+                                            List<SyllableSpec> insertions) {
         if (data == null) {
             return null;
         }
+        boolean hasMoves = (moves != null && !moves.isEmpty());
         boolean hasRemovals = (removeEventKeys != null && !removeEventKeys.isEmpty());
-        boolean hasInsertions = (newSyllables != null && !newSyllables.isEmpty() && targetTrackIndex >= 0);
-        if (!hasRemovals && !hasInsertions) {
+        boolean hasInsertions = (insertions != null && !insertions.isEmpty() && targetTrackIndex >= 0);
+        if (!hasMoves && !hasRemovals && !hasInsertions) {
             return data;
         }
-        return rewriteTrackSyllables(data, Collections.<SyllableMove>emptyList(),
-                removeEventKeys, targetTrackIndex, newSyllables);
+        return rewriteTrackSyllables(data,
+                hasMoves ? moves : Collections.<SyllableMove>emptyList(),
+                removeEventKeys, targetTrackIndex, insertions);
     }
 
     private static byte[] rewriteTrackSyllables(byte[] data, List<SyllableMove> moves,

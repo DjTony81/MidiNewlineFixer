@@ -56,6 +56,7 @@ public class MidiFixerTest {
         testPreviewPanelUndoUntilSave();
         testWordBoxEditRecalculatesCc31();
         testAccentsToApostropheOption();
+        testFreeTextInsertionStartAndEnd();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2045,6 +2046,45 @@ public class MidiFixerTest {
                 try { Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
             });
         }
+        passed++;
+    }
+
+    private static void testFreeTextInsertionStartAndEnd() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x05, "Cia".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                rawEvent(240, new byte[]{(byte) 0x90, 64, 100}),
+                metaEvent(0, 0x05, "o".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(240, new byte[]{(byte) 0x80, 64, 0}),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData before = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        Set<Long> origKeys = new LinkedHashSet<Long>();
+        List<MidiFixer.SyllableSpec> specs = new ArrayList<MidiFixer.SyllableSpec>();
+        // Free text at tick 0 (start of song, before any note)
+        specs.add(new MidiFixer.SyllableSpec(0, 0L, MidiFixer.META_LYRIC,
+                "TITOLO BRANO\r".getBytes(StandardCharsets.ISO_8859_1)));
+        for (MidiFixer.PreviewEvent ev : before.beforeEvents) {
+            long key = (((long) ev.trackIndex) << 32) | (ev.eventIndex & 0xFFFFFFFFL);
+            origKeys.add(Long.valueOf(key));
+            specs.add(new MidiFixer.SyllableSpec(ev.trackIndex, ev.tick, ev.metaType, ev.payload));
+        }
+        // Free text at the end of song (after last note + EOT)
+        long endTick = 2000L;
+        specs.add(new MidiFixer.SyllableSpec(0, endTick, MidiFixer.META_LYRIC,
+                "\rFINE".getBytes(StandardCharsets.ISO_8859_1)));
+
+        byte[] updated = MidiFixer.replaceSyllables(smf, origKeys, 0, specs);
+        MidiFixer.PreviewData after = MidiFixer.buildPreview(updated, new MidiFixer.Options());
+        assertEquals("TITOLO BRANO\nCiao\nFINE", after.beforeText,
+                "Free text inserted at start (tick 0) and end (after EOT)");
+        assertEquals(0L, after.beforeEvents.get(0).tick, "Start free text at tick 0");
+        assertEquals(endTick, after.beforeEvents.get(after.beforeEvents.size() - 1).tick,
+                "End free text at tick 2000");
+        // Verify MIDI sequence is still valid and EOT >= endTick
+        Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(updated));
+        assertTrue(seq.getTickLength() >= endTick, "Sequence tick length extended to cover end free text");
         passed++;
     }
 
