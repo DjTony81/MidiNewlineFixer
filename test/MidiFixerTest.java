@@ -1833,23 +1833,23 @@ public class MidiFixerTest {
 
                     // Edit 1: replace across syllable boundaries ("mon" + "do" -> "casa")
                     doc.replace(5, 5, "casa", null);
-                    assertEquals("Ciao casa\nbello", afterPane.getText(), "Text after cross-syllable replace");
+                    assertEquals("Ciao casa\nbello", doc.getText(0, doc.getLength()), "Text after cross-syllable replace");
                     assertTrue(panel.canUndo(), "Undo must be available after edit 1");
                     assertTrue(panel.hasUnsavedEdits(), "Dirty must be true after edit 1");
 
                     // Edit 2: insert "!" at end
                     doc.insertString(doc.getLength(), "!", null);
-                    assertEquals("Ciao casa\nbello!", afterPane.getText(), "Text after edit 2");
+                    assertEquals("Ciao casa\nbello!", doc.getText(0, doc.getLength()), "Text after edit 2");
 
                     // Undo step 1 -> reverts edit 2
                     assertTrue(panel.undo(), "First undo should succeed");
-                    assertEquals("Ciao casa\nbello", afterPane.getText(), "Text after first undo");
+                    assertEquals("Ciao casa\nbello", doc.getText(0, doc.getLength()), "Text after first undo");
                     assertTrue(panel.canUndo(), "Undo still available for edit 1");
                     assertTrue(panel.hasUnsavedEdits(), "Still dirty after partial undo");
 
                     // Undo step 2 -> reverts edit 1, back to clean state
                     assertTrue(panel.undo(), "Second undo should succeed");
-                    assertEquals("Ciao mondo\nbello", afterPane.getText(), "Text restored to original after second undo");
+                    assertEquals("Ciao mondo\nbello", doc.getText(0, doc.getLength()), "Text restored to original after second undo");
                     assertTrue(!panel.canUndo(), "Undo stack empty after undoing all edits");
                     assertTrue(!panel.hasUnsavedEdits(), "Dirty cleared after undoing all edits");
 
