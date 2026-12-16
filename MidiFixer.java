@@ -98,6 +98,7 @@ public final class MidiFixer {
         public InputLyricSource inputSource = InputLyricSource.AUTO;
         public OutputLyricFormat outputFormat = OutputLyricFormat.KEEP;
         public boolean uppercaseOutput = false;
+        public boolean accentsToApostrophe = false;
         public boolean dryRun = false;
         public boolean createBackup = true;
 
@@ -116,6 +117,7 @@ public final class MidiFixer {
             o.inputSource = this.inputSource;
             o.outputFormat = this.outputFormat;
             o.uppercaseOutput = this.uppercaseOutput;
+            o.accentsToApostrophe = this.accentsToApostrophe;
             o.dryRun = this.dryRun;
             o.createBackup = this.createBackup;
             return o;
@@ -3521,7 +3523,7 @@ public final class MidiFixer {
             insertAutoNewlines(events, trackName, textChannelIsChords, division, options, tr);
         }
 
-        if (options.uppercaseOutput) {
+        if (options.accentsToApostrophe || options.uppercaseOutput) {
             for (int idx = 0; idx < events.size(); idx++) {
                 TrackEvent ev = events.get(idx);
                 if (ev.removed || !ev.isTargetMeta || ev.payload == null || ev.payload.length == 0) {
@@ -3532,10 +3534,19 @@ public final class MidiFixer {
                     continue;
                 }
                 String s = new String(ev.payload, MIDI_TEXT_CHARSET);
-                String upper = s.toUpperCase(Locale.ITALIAN);
-                byte[] upperBytes = upper.getBytes(MIDI_TEXT_CHARSET);
-                if (!Arrays.equals(ev.payload, upperBytes)) {
-                    ev.payload = upperBytes;
+                String transformed = s;
+                if (options.accentsToApostrophe) {
+                    transformed = convertAccentsToApostrophe(transformed);
+                }
+                if (options.uppercaseOutput) {
+                    transformed = transformed.toUpperCase(Locale.ITALIAN);
+                }
+                if (transformed.equals(s)) {
+                    continue;
+                }
+                byte[] outBytes = transformed.getBytes(MIDI_TEXT_CHARSET);
+                if (!Arrays.equals(ev.payload, outBytes)) {
+                    ev.payload = outBytes;
                     if (ev.metaType == META_LYRIC) {
                         tr.lyricFixes++;
                     } else {
@@ -3596,6 +3607,59 @@ public final class MidiFixer {
         tr.modified = true;
         tr.newTrackBytes = out.toByteArray();
         return tr;
+    }
+
+    public static String convertAccentsToApostrophe(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        StringBuilder sb = null;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            char base = accentedVowelBase(c);
+            if (base != 0) {
+                if (sb == null) {
+                    sb = new StringBuilder(len + 8);
+                    sb.append(text, 0, i);
+                }
+                sb.append(base).append('\'');
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return (sb != null) ? sb.toString() : text;
+    }
+
+    private static char accentedVowelBase(char c) {
+        switch (c) {
+            case '\u00E0': case '\u00E1': case '\u00E2': case '\u00E3': case '\u00E4': case '\u00E5':
+                return 'a';
+            case '\u00C0': case '\u00C1': case '\u00C2': case '\u00C3': case '\u00C4': case '\u00C5':
+                return 'A';
+            case '\u00E8': case '\u00E9': case '\u00EA': case '\u00EB':
+                return 'e';
+            case '\u00C8': case '\u00C9': case '\u00CA': case '\u00CB':
+                return 'E';
+            case '\u00EC': case '\u00ED': case '\u00EE': case '\u00EF':
+                return 'i';
+            case '\u00CC': case '\u00CD': case '\u00CE': case '\u00CF':
+                return 'I';
+            case '\u00F2': case '\u00F3': case '\u00F4': case '\u00F5': case '\u00F6':
+                return 'o';
+            case '\u00D2': case '\u00D3': case '\u00D4': case '\u00D5': case '\u00D6':
+                return 'O';
+            case '\u00F9': case '\u00FA': case '\u00FB': case '\u00FC':
+                return 'u';
+            case '\u00D9': case '\u00DA': case '\u00DB': case '\u00DC':
+                return 'U';
+            case '\u00FD': case '\u00FF':
+                return 'y';
+            case '\u00DD':
+                return 'Y';
+            default:
+                return 0;
+        }
     }
 
     private static final class IntraResult {

@@ -294,9 +294,9 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
-        btnUndo.setToolTipText("Annulla l'ultima modifica fino al salvataggio su disco con Correggi (Ctrl+Z)");
+        btnUndo.setToolTipText("Annulla l'ultima modifica fino al salvataggio su disco con Elabora/Salva (Ctrl+Z)");
         btnUndo.setEnabled(false);
-        btnSaveEdits.setToolTipText("Applica in memoria le modifiche del pannello Dopo senza salvare su disco (usa Correggi per salvare il file)");
+        btnSaveEdits.setToolTipText("Applica in memoria le modifiche del pannello Dopo senza salvare su disco (usa Elabora/Salva per salvare il file)");
         btnSaveEdits.setEnabled(false);
 
         chkShowChords.addActionListener(e -> refreshText());
@@ -452,7 +452,7 @@ public class TextPreviewPanel extends JPanel {
         if (stillDirty) {
             afterBorder.setTitle("Dopo (modificato * - " + lines + " righe)");
         } else if (currentHasStagedEdits) {
-            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + lines + " righe)");
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Elabora/Salva per salvare - " + lines + " righe)");
         } else {
             afterBorder.setTitle("Dopo (corretto - modificabile - " + lines + " righe)");
         }
@@ -707,7 +707,7 @@ public class TextPreviewPanel extends JPanel {
         if (markers) {
             afterBorder.setTitle("Dopo (sola lettura con marcatori - " + aLines + " righe)");
         } else if (currentHasStagedEdits) {
-            afterBorder.setTitle("Dopo (modifiche applicate — clicca Correggi per salvare - " + aLines + " righe)");
+            afterBorder.setTitle("Dopo (modifiche applicate — clicca Elabora/Salva per salvare - " + aLines + " righe)");
         } else {
             afterBorder.setTitle("Dopo (corretto - modificabile - " + aLines + " righe)");
         }

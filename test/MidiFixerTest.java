@@ -55,6 +55,7 @@ public class MidiFixerTest {
         testReviewFixesAndGeneralmusicWxUnderscore();
         testPreviewPanelUndoUntilSave();
         testWordBoxEditRecalculatesCc31();
+        testAccentsToApostropheOption();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1981,6 +1982,68 @@ public class MidiFixerTest {
                     "Line 1 syllable 2 must remain 'lo'");
         } finally {
             Files.deleteIfExists(tmp);
+        }
+        passed++;
+    }
+
+    private static void testAccentsToApostropheOption() throws Exception {
+        assertEquals("a'e'e'i'o'u' A'E'E'I'O'U'",
+                MidiFixer.convertAccentsToApostrophe("\u00E0\u00E8\u00E9\u00EC\u00F2\u00F9 \u00C0\u00C8\u00C9\u00CC\u00D2\u00D9"),
+                "Lowercase and uppercase accented vowels must convert to letter+apostrophe");
+
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@TPerch\u00E9 \u00C8 Cos\u00EC".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "Per".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "ch\u00E9 ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(200, 0x05, "\u00C8 ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(300, 0x05, "cos\u00EC\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(400, 0x05, "pi\u00F9 ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(500, 0x05, "\u00D2ggi".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+
+        // 1. Accents -> apostrophe only (preserves case and Soft Karaoke metadata)
+        MidiFixer.Options opt = new MidiFixer.Options();
+        opt.accentsToApostrophe = true;
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, opt);
+        assertEquals("Perche' E' cosi'\npiu' O'ggi", prev.afterText,
+                "Accents converted to letter+apostrophe preserving case");
+
+        // 2. Combined with uppercase + WORDBOX export -> CC 31 lengths must include added apostrophes
+        MidiFixer.Options optWbUpper = new MidiFixer.Options();
+        optWbUpper.accentsToApostrophe = true;
+        optWbUpper.uppercaseOutput = true;
+        optWbUpper.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.PreviewData wbPrev = MidiFixer.buildPreview(smf, optWbUpper);
+        assertEquals("PERCHE' E' COSI'\nPIU' O'GGI", wbPrev.afterText,
+                "Accents + uppercase + WORDBOX combined output");
+        assertEquals("CHE' ", new String(wbPrev.afterEvents.get(1).payload, StandardCharsets.ISO_8859_1),
+                "WORDBOX CC 31 syllable must include added apostrophe");
+
+        // 3. Undefined Windows-1252 bytes in untouched lyric events must not be overwritten with '?'
+        byte[] rawUndefined = new byte[]{'A', (byte) 0x81, 'B'};
+        byte[] smfRaw = buildSmf(buildTrack(
+                metaEvent(0, 0x05, rawUndefined),
+                endOfTrack(10)
+        ));
+        MidiFixer.Result rawRes = MidiFixer.fixBytes(smfRaw, opt);
+        assertEquals(0, rawRes.totalFixes(), "Untouched lyric with 0x81 must not be rewritten");
+
+        // 4. CLI flag -accents-apostrophe
+        Path dir = Files.createTempDirectory("mnf-acc-cli-");
+        try {
+            Path f = dir.resolve("song.mid");
+            Files.write(f, smf);
+            int rc = CommandLine.run(new String[]{"-accents-apostrophe", f.toString()});
+            assertEquals(0, rc, "CLI -accents-apostrophe exit code");
+            byte[] out = Files.readAllBytes(f);
+            MidiFixer.PreviewData afterCli = MidiFixer.buildPreview(out, new MidiFixer.Options());
+            assertEquals("Perche' E' cosi'\npiu' O'ggi", afterCli.beforeText,
+                    "CLI -accents-apostrophe saved converted text");
+        } finally {
+            Files.walk(dir).sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+            });
         }
         passed++;
     }

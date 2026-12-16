@@ -18,7 +18,7 @@ Programma Java Swing + CLI per rimuovere i doppi a capo (`0D 0A` e `0A 0D`) dai 
 ```bash
 java -jar MidiNewlineFixer.jar
 ```
-Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), selezione multipla nella tabella **Risultati** (cliccando `Correggi` salva su disco solo i file selezionati), pannello **Anteprima testo** integrato nel form principale (confronto Prima/Dopo, pannello **Dopo** modificabile con prima lettera di ogni evento Lyric/Text colorata in rosso, pulsanti **Applica** in memoria senza scrivere su disco e **Undo** / `Ctrl+Z` attivo fino al salvataggio con `Correggi`, senza creare file `.bak`, scorciatoie `Ctrl+Invio` per dividere/unire l'inizio sillaba e `Alt+←` / `Alt+→` per spostare il confine di una sillaba esistente, pulsante **Editor sillabe / note...** con piano roll per canale MIDI, aggancio con clic/drag alle note, aggancio sequenziale/auto-snap, **Importa testo...** / **Esporta testo...** in `.txt` UTF-8 con supporto testo semplice o separatore sillabe `|`, riproduzione Play/Stop, accordi nascosti di default, marcatori `[0D]`/`[0A]` opzionali), cartella di output separata e filtro estensioni personalizzabile.
+Supporta Drag & Drop di file/cartelle, modalità anteprima (`Analizza`), selezione multipla nella tabella **Risultati** (cliccando `Elabora/Salva Selezionati` salva su disco solo i file selezionati), opzioni **Tutto maiuscolo** e **Accenti -> apice** (`à` → `a'`, `È` → `E'`), pannello **Anteprima testo** integrato nel form principale (confronto Prima/Dopo, pannello **Dopo** modificabile con prima lettera di ogni evento Lyric/Text colorata in rosso, pulsanti **Applica** in memoria senza scrivere su disco e **Undo** / `Ctrl+Z` attivo fino al salvataggio con `Elabora/Salva`, senza creare file `.bak`, scorciatoie `Ctrl+Invio` per dividere/unire l'inizio sillaba e `Alt+←` / `Alt+→` per spostare il confine di una sillaba esistente, pulsante **Editor sillabe / note...** con piano roll per canale MIDI, aggancio con clic/drag alle note, aggancio sequenziale/auto-snap, **Importa testo...** / **Esporta testo...** in `.txt` UTF-8 con supporto testo semplice o separatore sillabe `|`, riproduzione Play/Stop, accordi nascosti di default, marcatori `[0D]`/`[0A]` opzionali), cartella di output separata e filtro estensioni personalizzabile.
 
 ### Riga di comando (CLI)
 ```bash
@@ -32,6 +32,7 @@ Opzioni principali:
 - `-input-format <auto|wordbox|tune1000|softkaraoke|solton|wx|xf|lyric|text>`: formato karaoke da elaborare in input (default: `auto` = WORDBOX valido → Lyrics → Text)
 - `-output-format <keep|tune1000|softkaraoke|solton|wx|wordbox|xf|lyric|text>`: formato karaoke di output (default: `keep`; elimina le sorgenti alternative)
 - `-uppercase`: converte il testo karaoke in output in `TUTTO MAIUSCOLO` (preserva accordi e metadati)
+- `-accents-apostrophe`: converte i caratteri accentati (maiuscoli e minuscoli) nelle rispettive lettere con apice (es. `à` → `a'`, `È` → `E'`)
 - `-fit-wordbox <file.txt>`: incastra il testo di `<file.txt>` nelle parole `?` del formato WORDBOX in base alla lunghezza delle parole
 - `-auto-newline` / `-max-chars <N>` / `-gap-ms <ms>`: inserisce automaticamente `0D` nei testi senza a capo in base a lunghezza riga (default `36`) e pausa tra sillabe/note in ms (default `1200`)
 - `-dry-run`: solo analisi senza scrivere su disco
