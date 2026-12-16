@@ -276,7 +276,17 @@ public class MidiNewlineFixer extends JFrame {
 
     public MidiNewlineFixer() {
         super(APP_TITLE + " - Fix doppi a capo MIDI/KAR/RMI");
-        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                if (!confirmDiscardPreviewEdits() || !confirmDiscardStagedEdits()) {
+                    return;
+                }
+                dispose();
+                System.exit(0);
+            }
+        });
         setMinimumSize(new Dimension(840, 640));
         setPreferredSize(new Dimension(1020, 760));
 
