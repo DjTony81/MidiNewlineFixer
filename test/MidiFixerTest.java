@@ -54,6 +54,7 @@ public class MidiFixerTest {
         testMixageKaraokeFormatsInputAndOutput();
         testReviewFixesAndGeneralmusicWxUnderscore();
         testPreviewPanelUndoUntilSave();
+        testWordBoxEditRecalculatesCc31();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -1874,6 +1875,75 @@ public class MidiFixerTest {
                 if (edtErr[0] instanceof Error) throw (Error) edtErr[0];
                 throw new RuntimeException(edtErr[0]);
             }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+        passed++;
+    }
+
+    private static void testWordBoxEditRecalculatesCc31() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Ciao ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "mon".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "do\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "bel".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, "lo".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options wbOpts = new MidiFixer.Options();
+        wbOpts.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.PreviewData preview = MidiFixer.buildPreview(smf, wbOpts);
+        assertEquals(5, preview.afterEvents.size(), "WORDBOX preview must expand 5 syllables from CC 31");
+
+        Path tmp = Files.createTempFile("mnf-wb-cc31-", ".mid");
+        try {
+            Files.write(tmp, smf);
+            final Throwable[] edtErr = new Throwable[1];
+            final byte[][] stagedHolder = new byte[1][];
+            javax.swing.SwingUtilities.invokeAndWait(() -> {
+                try {
+                    TextPreviewPanel panel = new TextPreviewPanel();
+                    panel.setSaveHandler((file, bytes) -> {
+                        stagedHolder[0] = bytes;
+                        return true;
+                    });
+                    panel.showPreview(tmp, preview);
+
+                    java.lang.reflect.Field paneField = TextPreviewPanel.class.getDeclaredField("afterPane");
+                    paneField.setAccessible(true);
+                    javax.swing.JTextPane afterPane = (javax.swing.JTextPane) paneField.get(panel);
+                    javax.swing.text.AbstractDocument doc = (javax.swing.text.AbstractDocument) afterPane.getDocument();
+
+                    // Insert "bellissimo " after "Ciao " (adds 11 chars to syllable 1)
+                    doc.insertString(5, "bellissimo ", null);
+                    assertEquals("Ciao bellissimo mondo\nbello", doc.getText(0, doc.getLength()),
+                            "Text after inserting chars into WORDBOX syllable");
+                    assertTrue(panel.applyPendingEdits(), "Apply WORDBOX edit should succeed");
+                    assertTrue(stagedHolder[0] != null, "Staged WORDBOX MIDI bytes must be produced");
+                } catch (Throwable t) {
+                    edtErr[0] = t;
+                }
+            });
+            if (edtErr[0] != null) {
+                if (edtErr[0] instanceof Exception) throw (Exception) edtErr[0];
+                if (edtErr[0] instanceof Error) throw (Error) edtErr[0];
+                throw new RuntimeException(edtErr[0]);
+            }
+
+            MidiFixer.PreviewData afterEdit = MidiFixer.buildPreviewWithStagedAfter(smf, stagedHolder[0], wbOpts);
+            assertEquals("Ciao bellissimo mondo\nbello", afterEdit.afterText,
+                    "Re-parsed WORDBOX text must match edited text");
+            assertEquals(5, afterEdit.afterEvents.size(), "All 5 WORDBOX syllables must be preserved");
+            assertEquals("Ciao bellissimo ", new String(afterEdit.afterEvents.get(0).payload, StandardCharsets.ISO_8859_1),
+                    "Syllable 1 must have recalculated CC 31 length (16)");
+            assertEquals("mon", new String(afterEdit.afterEvents.get(1).payload, StandardCharsets.ISO_8859_1),
+                    "Syllable 2 must stay aligned at 'mon' (CC 31 = 19)");
+            assertEquals("do\r", new String(afterEdit.afterEvents.get(2).payload, StandardCharsets.ISO_8859_1),
+                    "Syllable 3 must stay aligned at 'do\\r' (CC 31 = 21)");
+            assertEquals("bel", new String(afterEdit.afterEvents.get(3).payload, StandardCharsets.ISO_8859_1),
+                    "Line 2 syllable 1 must remain 'bel'");
+            assertEquals("lo", new String(afterEdit.afterEvents.get(4).payload, StandardCharsets.ISO_8859_1),
+                    "Line 2 syllable 2 must remain 'lo'");
         } finally {
             Files.deleteIfExists(tmp);
         }

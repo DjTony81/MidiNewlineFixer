@@ -1028,37 +1028,93 @@ public class TextPreviewPanel extends JPanel {
 
         Map<Long, byte[]> overrides = new LinkedHashMap<Long, byte[]>();
         List<MidiFixer.InsertedEvent> insertedEvents = new ArrayList<MidiFixer.InsertedEvent>();
+        Map<Long, List<long[]>> wbHighlightsOverride = new LinkedHashMap<Long, List<long[]>>();
         int count = eventSpans.size();
         int insertOrder = 0;
         try {
             Map<Long, StringBuilder> groupedText = new LinkedHashMap<Long, StringBuilder>();
             Map<Long, StringBuilder> groupedOrig = new LinkedHashMap<Long, StringBuilder>();
+            Map<Long, Boolean> groupedIsWordBox = new LinkedHashMap<Long, Boolean>();
+            Map<Long, List<long[]>> groupedWbNewHl = new LinkedHashMap<Long, List<long[]>>();
+            Map<Long, List<long[]>> groupedWbOrigHl = new LinkedHashMap<Long, List<long[]>>();
+            Map<Long, Integer> groupedWbCumNew = new LinkedHashMap<Long, Integer>();
+            Map<Long, Integer> groupedWbCumOrig = new LinkedHashMap<Long, Integer>();
+            Map<Long, Boolean> groupedWbHasInserted = new LinkedHashMap<Long, Boolean>();
+
             for (int i = 0; i < count; i++) {
                 EventSpan span = eventSpans.get(i);
                 int s = Math.max(0, Math.min(span.start, docLen));
                 int e = Math.max(s, Math.min(span.end, docLen));
                 String seg = (s < e) ? fullText.substring(s, e) : "";
-                if (span.isInserted) {
+                boolean isWbInserted = span.isInserted
+                        && span.metaType == MidiFixer.META_WORDBOX
+                        && span.anchorEventIndex >= 0;
+                if (span.isInserted && !isWbInserted) {
                     byte[] encoded = MidiFixer.encodeEditedText(seg);
                     insertedEvents.add(new MidiFixer.InsertedEvent(
                             span.trackIndex, span.tick, span.metaType, encoded, insertOrder++, span.anchorEventIndex));
                 } else {
-                    Long key = Long.valueOf(span.event.key());
+                    Long key = isWbInserted
+                            ? Long.valueOf((((long) span.trackIndex) << 32) | (span.anchorEventIndex & 0xFFFFFFFFL))
+                            : Long.valueOf(span.event.key());
+                    boolean isWb = isWbInserted || (span.event != null && span.event.metaType == MidiFixer.META_WORDBOX);
                     StringBuilder cur = groupedText.get(key);
                     if (cur == null) {
                         cur = new StringBuilder();
                         groupedText.put(key, cur);
                         groupedOrig.put(key, new StringBuilder());
+                        groupedIsWordBox.put(key, Boolean.valueOf(isWb));
+                        if (isWb) {
+                            groupedWbNewHl.put(key, new ArrayList<long[]>());
+                            groupedWbOrigHl.put(key, new ArrayList<long[]>());
+                            groupedWbCumNew.put(key, Integer.valueOf(0));
+                            groupedWbCumOrig.put(key, Integer.valueOf(0));
+                            groupedWbHasInserted.put(key, Boolean.FALSE);
+                        }
                     }
                     cur.append(seg);
-                    groupedOrig.get(key).append(span.originalText);
+                    if (!isWbInserted) {
+                        groupedOrig.get(key).append(span.originalText);
+                    } else {
+                        groupedWbHasInserted.put(key, Boolean.TRUE);
+                    }
+                    if (isWb) {
+                        String visSeg = stripTrailingNewlines(seg);
+                        int visLen = MidiFixer.encodeEditedText(visSeg).length;
+                        int cumNew = groupedWbCumNew.get(key).intValue() + visLen;
+                        groupedWbCumNew.put(key, Integer.valueOf(cumNew));
+                        if (visLen > 0) {
+                            groupedWbNewHl.get(key).add(new long[]{span.tick, Math.min(126, cumNew)});
+                        }
+                        if (!isWbInserted) {
+                            String visOrig = stripTrailingNewlines(span.originalText);
+                            int origVisLen = MidiFixer.encodeEditedText(visOrig).length;
+                            int cumOrig = groupedWbCumOrig.get(key).intValue() + origVisLen;
+                            groupedWbCumOrig.put(key, Integer.valueOf(cumOrig));
+                            if (origVisLen > 0) {
+                                groupedWbOrigHl.get(key).add(new long[]{span.tick, Math.min(126, cumOrig)});
+                            }
+                        }
+                    }
                 }
             }
             for (Map.Entry<Long, StringBuilder> entry : groupedText.entrySet()) {
+                Long key = entry.getKey();
                 String combined = entry.getValue().toString();
-                String origCombined = groupedOrig.get(entry.getKey()).toString();
-                if (!combined.equals(origCombined)) {
-                    overrides.put(entry.getKey(), MidiFixer.encodeEditedText(combined));
+                String origCombined = groupedOrig.get(key).toString();
+                boolean textChanged = !combined.equals(origCombined);
+                if (textChanged) {
+                    overrides.put(key, MidiFixer.encodeEditedText(combined));
+                }
+                if (Boolean.TRUE.equals(groupedIsWordBox.get(key))) {
+                    List<long[]> newHl = groupedWbNewHl.get(key);
+                    List<long[]> origHl = groupedWbOrigHl.get(key);
+                    boolean hlChanged = Boolean.TRUE.equals(groupedWbHasInserted.get(key))
+                            || textChanged
+                            || !highlightsEqual(newHl, origHl);
+                    if (hlChanged && newHl != null && !newHl.isEmpty()) {
+                        wbHighlightsOverride.put(key, newHl);
+                    }
                 }
             }
         } catch (IllegalArgumentException ex) {
@@ -1070,7 +1126,7 @@ public class TextPreviewPanel extends JPanel {
         }
 
         byte[] editedBytes = MidiFixer.applyEditedEvents(
-                currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents);
+                currentPreview.baseAfterBytes, overrides, removedEventKeys, insertedEvents, wbHighlightsOverride);
         if (saveHandler.onSaveEditedMidi(currentFile, editedBytes)) {
             undoStack.clear();
             dirty = false;
@@ -1081,5 +1137,36 @@ public class TextPreviewPanel extends JPanel {
             return true;
         }
         return false;
+    }
+
+    private static String stripTrailingNewlines(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == '\n' || c == '\r') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return (end == s.length()) ? s : s.substring(0, end);
+    }
+
+    private static boolean highlightsEqual(List<long[]> a, List<long[]> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i)[0] != b.get(i)[0] || a.get(i)[1] != b.get(i)[1]) {
+                return false;
+            }
+        }
+        return true;
     }
 }
