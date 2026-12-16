@@ -1794,52 +1794,64 @@ public class MidiFixerTest {
         try {
             Files.write(tmp, smf);
             MidiFixer.PreviewData preview = MidiFixer.buildPreview(smf, new MidiFixer.Options());
-            TextPreviewPanel panel = new TextPreviewPanel();
-            final byte[][] savedHolder = new byte[1][];
-            panel.setSaveHandler((file, bytes) -> {
-                savedHolder[0] = bytes;
-                return true;
+            final Throwable[] edtErr = new Throwable[1];
+            javax.swing.SwingUtilities.invokeAndWait(() -> {
+                try {
+                    TextPreviewPanel panel = new TextPreviewPanel();
+                    final byte[][] savedHolder = new byte[1][];
+                    panel.setSaveHandler((file, bytes) -> {
+                        savedHolder[0] = bytes;
+                        return true;
+                    });
+                    panel.showPreview(tmp, preview);
+                    assertTrue(!panel.canUndo(), "Undo stack must start empty");
+                    assertTrue(!panel.hasUnsavedEdits(), "Panel must start clean");
+
+                    java.lang.reflect.Field paneField = TextPreviewPanel.class.getDeclaredField("afterPane");
+                    paneField.setAccessible(true);
+                    javax.swing.JTextPane afterPane = (javax.swing.JTextPane) paneField.get(panel);
+                    javax.swing.text.Document doc = afterPane.getDocument();
+
+                    // Edit 1: insert "!" at end
+                    doc.insertString(doc.getLength(), "!", null);
+                    assertEquals("Ciao mondo!", afterPane.getText(), "Text after edit 1");
+                    assertTrue(panel.canUndo(), "Undo must be available after edit 1");
+                    assertTrue(panel.hasUnsavedEdits(), "Dirty must be true after edit 1");
+
+                    // Edit 2: insert "?" at end
+                    doc.insertString(doc.getLength(), "?", null);
+                    assertEquals("Ciao mondo!?", afterPane.getText(), "Text after edit 2");
+
+                    // Undo step 1 -> reverts edit 2
+                    assertTrue(panel.undo(), "First undo should succeed");
+                    assertEquals("Ciao mondo!", afterPane.getText(), "Text after first undo");
+                    assertTrue(panel.canUndo(), "Undo still available for edit 1");
+                    assertTrue(panel.hasUnsavedEdits(), "Still dirty after partial undo");
+
+                    // Undo step 2 -> reverts edit 1, back to clean state
+                    assertTrue(panel.undo(), "Second undo should succeed");
+                    assertEquals("Ciao mondo", afterPane.getText(), "Text restored to original after second undo");
+                    assertTrue(!panel.canUndo(), "Undo stack empty after undoing all edits");
+                    assertTrue(!panel.hasUnsavedEdits(), "Dirty cleared after undoing all edits");
+
+                    // Edit again and save -> undo stack must clear on save
+                    doc.insertString(doc.getLength(), "!", null);
+                    assertTrue(panel.canUndo(), "Undo available before save");
+                    java.lang.reflect.Method saveMethod = TextPreviewPanel.class.getDeclaredMethod("triggerSave");
+                    saveMethod.setAccessible(true);
+                    saveMethod.invoke(panel);
+                    assertTrue(savedHolder[0] != null, "Save handler must receive edited MIDI bytes");
+                    assertTrue(!panel.canUndo(), "Undo stack must be cleared once saved");
+                    assertTrue(!panel.hasUnsavedEdits(), "Dirty must be cleared once saved");
+                } catch (Throwable t) {
+                    edtErr[0] = t;
+                }
             });
-            panel.showPreview(tmp, preview);
-            assertTrue(!panel.canUndo(), "Undo stack must start empty");
-            assertTrue(!panel.hasUnsavedEdits(), "Panel must start clean");
-
-            java.lang.reflect.Field paneField = TextPreviewPanel.class.getDeclaredField("afterPane");
-            paneField.setAccessible(true);
-            javax.swing.JTextPane afterPane = (javax.swing.JTextPane) paneField.get(panel);
-            javax.swing.text.Document doc = afterPane.getDocument();
-
-            // Edit 1: insert "!" at end
-            doc.insertString(doc.getLength(), "!", null);
-            assertEquals("Ciao mondo!", afterPane.getText(), "Text after edit 1");
-            assertTrue(panel.canUndo(), "Undo must be available after edit 1");
-            assertTrue(panel.hasUnsavedEdits(), "Dirty must be true after edit 1");
-
-            // Edit 2: insert "?" at end
-            doc.insertString(doc.getLength(), "?", null);
-            assertEquals("Ciao mondo!?", afterPane.getText(), "Text after edit 2");
-
-            // Undo step 1 -> reverts edit 2
-            assertTrue(panel.undo(), "First undo should succeed");
-            assertEquals("Ciao mondo!", afterPane.getText(), "Text after first undo");
-            assertTrue(panel.canUndo(), "Undo still available for edit 1");
-            assertTrue(panel.hasUnsavedEdits(), "Still dirty after partial undo");
-
-            // Undo step 2 -> reverts edit 1, back to clean state
-            assertTrue(panel.undo(), "Second undo should succeed");
-            assertEquals("Ciao mondo", afterPane.getText(), "Text restored to original after second undo");
-            assertTrue(!panel.canUndo(), "Undo stack empty after undoing all edits");
-            assertTrue(!panel.hasUnsavedEdits(), "Dirty cleared after undoing all edits");
-
-            // Edit again and save -> undo stack must clear on save
-            doc.insertString(doc.getLength(), "!", null);
-            assertTrue(panel.canUndo(), "Undo available before save");
-            java.lang.reflect.Method saveMethod = TextPreviewPanel.class.getDeclaredMethod("triggerSave");
-            saveMethod.setAccessible(true);
-            saveMethod.invoke(panel);
-            assertTrue(savedHolder[0] != null, "Save handler must receive edited MIDI bytes");
-            assertTrue(!panel.canUndo(), "Undo stack must be cleared once saved");
-            assertTrue(!panel.hasUnsavedEdits(), "Dirty must be cleared once saved");
+            if (edtErr[0] != null) {
+                if (edtErr[0] instanceof Exception) throw (Exception) edtErr[0];
+                if (edtErr[0] instanceof Error) throw (Error) edtErr[0];
+                throw new RuntimeException(edtErr[0]);
+            }
         } finally {
             Files.deleteIfExists(tmp);
         }

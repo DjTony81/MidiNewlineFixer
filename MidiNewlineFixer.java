@@ -1114,6 +1114,8 @@ public class MidiNewlineFixer extends JFrame {
         cmbInputSource.setEnabled(!busy);
         cmbOutputFormat.setEnabled(!busy);
         chkUppercase.setEnabled(!busy);
+        resultsTable.setEnabled(!busy);
+        previewPanel.setEditingLocked(busy);
     }
 
     private static final class StatusCellRenderer extends DefaultTableCellRenderer {

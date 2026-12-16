@@ -438,6 +438,23 @@ public class TextPreviewPanel extends JPanel {
         return dirty;
     }
 
+    public void setEditingLocked(boolean locked) {
+        if (locked) {
+            afterPane.setEditable(false);
+            btnUndo.setEnabled(false);
+            btnSaveEdits.setEnabled(false);
+            btnNoteEditor.setEnabled(false);
+            btnWordBoxFit.setEnabled(false);
+        } else {
+            boolean hasPreview = (currentPreview != null);
+            afterPane.setEditable(hasPreview && !chkMarkers.isSelected() && !eventSpans.isEmpty());
+            btnUndo.setEnabled(hasPreview && !undoStack.isEmpty());
+            btnSaveEdits.setEnabled(hasPreview && dirty && saveHandler != null && !eventSpans.isEmpty());
+            btnNoteEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
+            btnWordBoxFit.setEnabled(hasPreview && currentPreview.wordBoxOnlyQuestionMarks);
+        }
+    }
+
     public void clearPreview() {
         currentFile = null;
         currentPreview = null;
