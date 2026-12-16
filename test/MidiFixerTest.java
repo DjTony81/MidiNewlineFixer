@@ -2020,7 +2020,16 @@ public class MidiFixerTest {
         assertEquals("CHE' ", new String(wbPrev.afterEvents.get(1).payload, StandardCharsets.ISO_8859_1),
                 "WORDBOX CC 31 syllable must include added apostrophe");
 
-        // 3. CLI flag -accents-apostrophe
+        // 3. Undefined Windows-1252 bytes in untouched lyric events must not be overwritten with '?'
+        byte[] rawUndefined = new byte[]{'A', (byte) 0x81, 'B'};
+        byte[] smfRaw = buildSmf(buildTrack(
+                metaEvent(0, 0x05, rawUndefined),
+                endOfTrack(10)
+        ));
+        MidiFixer.Result rawRes = MidiFixer.fixBytes(smfRaw, opt);
+        assertEquals(0, rawRes.totalFixes(), "Untouched lyric with 0x81 must not be rewritten");
+
+        // 4. CLI flag -accents-apostrophe
         Path dir = Files.createTempDirectory("mnf-acc-cli-");
         try {
             Path f = dir.resolve("song.mid");

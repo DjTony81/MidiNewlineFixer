@@ -3541,6 +3541,9 @@ public final class MidiFixer {
                 if (options.uppercaseOutput) {
                     transformed = transformed.toUpperCase(Locale.ITALIAN);
                 }
+                if (transformed.equals(s)) {
+                    continue;
+                }
                 byte[] outBytes = transformed.getBytes(MIDI_TEXT_CHARSET);
                 if (!Arrays.equals(ev.payload, outBytes)) {
                     ev.payload = outBytes;
