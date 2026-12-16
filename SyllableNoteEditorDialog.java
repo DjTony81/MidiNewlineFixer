@@ -325,8 +325,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         actionsLeft.add(resetBtn);
 
         JPanel actionsRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
-        JButton saveBtn = new JButton("Salva nel MIDI");
+        JButton saveBtn = new JButton("Applica");
         saveBtn.setFont(saveBtn.getFont().deriveFont(Font.BOLD));
+        saveBtn.setToolTipText("Applica le modifiche in memoria senza salvare su disco (usa Elabora/Salva per salvare il file)");
         saveBtn.addActionListener(e -> saveChanges());
         JButton closeBtn = new JButton("Chiudi");
         closeBtn.addActionListener(e -> attemptClose());
@@ -837,7 +838,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         rulerHeader.revalidate();
         rulerHeader.repaint();
         statusLabel.setText("Importate " + tokens.size() + " sillabe da " + inFile.getName()
-                + " (clicca 'Salva nel MIDI' per applicare).");
+                + " (clicca 'Applica' per applicare in memoria).");
     }
 
     private List<Long> computeImportedTicks(int count, boolean mapToNotes) {
@@ -1086,7 +1087,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 }
             }
             if (!anyChange) {
-                JOptionPane.showMessageDialog(this, "Nessuna modifica da salvare.", "Info",
+                JOptionPane.showMessageDialog(this, "Nessuna modifica da applicare.", "Info",
                         JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
@@ -1105,8 +1106,8 @@ public class SyllableNoteEditorDialog extends JDialog {
     private void attemptClose() {
         if (dirty) {
             int choice = JOptionPane.showConfirmDialog(this,
-                    "Ci sono sillabe riposizionate non salvate. Vuoi chiudere senza salvare?",
-                    "Modifiche non salvate",
+                    "Ci sono modifiche non applicate. Vuoi chiudere senza applicarle?",
+                    "Modifiche non applicate",
                     JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) {
                 return;

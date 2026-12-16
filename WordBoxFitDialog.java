@@ -69,7 +69,7 @@ public class WordBoxFitDialog extends JDialog {
     private final JTextArea inputArea = new JTextArea();
     private final JTextPane previewArea = new JTextPane();
     private JScrollPane rightScroll;
-    private final JButton btnSave = new JButton("Salva nel MIDI");
+    private final JButton btnSave = new JButton("Applica");
     private final JButton btnClose = new JButton("Chiudi");
 
     private final Timer recomputeTimer;
@@ -137,6 +137,7 @@ public class WordBoxFitDialog extends JDialog {
 
         JPanel bottom = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         btnSave.setEnabled(false);
+        btnSave.setToolTipText("Applica in memoria il testo incastrato senza salvare su disco (usa Elabora/Salva per salvare il file)");
         bottom.add(btnSave);
         bottom.add(btnClose);
         root.add(bottom, BorderLayout.SOUTH);

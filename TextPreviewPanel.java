@@ -619,9 +619,9 @@ public class TextPreviewPanel extends JPanel {
         if (dirty) {
             int choice = JOptionPane.showConfirmDialog(
                     this,
-                    "Ci sono modifiche di testo non salvate nel pannello Dopo.\n"
-                            + "Salvando dall'editor sillabe/note queste modifiche andranno perse.\n"
-                            + "Vuoi aprire comunque l'editor sull'ultima versione salvata?",
+                    "Ci sono modifiche di testo non applicate nel pannello Dopo.\n"
+                            + "Applicando dall'editor sillabe/note queste modifiche andranno perse.\n"
+                            + "Vuoi aprire comunque l'editor sull'ultima versione applicata?",
                     "Editor sillabe / note",
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE);
