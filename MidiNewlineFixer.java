@@ -65,6 +65,7 @@ public class MidiNewlineFixer extends JFrame {
     private final JCheckBox chkRecursive = new JCheckBox("Includi sottocartelle", true);
     private final JCheckBox chkAutoNewline = new JCheckBox("A capo automatici (testo senza a capo)", false);
     private final JCheckBox chkUppercase = new JCheckBox("Tutto maiuscolo", false);
+    private final JCheckBox chkAccentsToApostrophe = new JCheckBox("Accenti -> apice", false);
     private final JSpinner spnMaxChars = new JSpinner(new SpinnerNumberModel(36, 10, 120, 2));
     private final JSpinner spnGapMs = new JSpinner(new SpinnerNumberModel(1200, 100, 10000, 100));
     private int lastMaxChars = 36;
@@ -102,7 +103,7 @@ public class MidiNewlineFixer extends JFrame {
     private final JButton btnClearOut = new JButton("Pulisci");
 
     private final JButton btnAnalyze = new JButton("Analizza");
-    private final JButton btnFix = new JButton("Correggi");
+    private final JButton btnFix = new JButton("Elabora/Salva");
     private final JButton btnStop = new JButton("Stop");
     private final JButton btnClear = new JButton("Pulisci lista");
 
@@ -419,6 +420,8 @@ public class MidiNewlineFixer extends JFrame {
         formatRow.add(cmbOutputFormat);
         chkUppercase.setToolTipText("Converte in TUTTO MAIUSCOLO il testo karaoke in output (preserva accordi e metadati)");
         formatRow.add(chkUppercase);
+        chkAccentsToApostrophe.setToolTipText("Converte i caratteri accentati maiuscoli e minuscoli nelle rispettive lettere con apice (es. à -> a', È -> E')");
+        formatRow.add(chkAccentsToApostrophe);
 
         JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         metaRow.add(new JLabel("Meta-eventi:"));
@@ -583,6 +586,15 @@ public class MidiNewlineFixer extends JFrame {
                 updatePreview(previewedEntry, true);
             }
         });
+        chkAccentsToApostrophe.addActionListener(e -> {
+            if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
+                chkAccentsToApostrophe.setSelected(!chkAccentsToApostrophe.isSelected());
+                return;
+            }
+            if (!busy && previewedEntry != null) {
+                updatePreview(previewedEntry, true);
+            }
+        });
         chkAutoNewline.addActionListener(e -> {
             if (!busy && previewedEntry != null && !confirmDiscardPreviewEdits()) {
                 chkAutoNewline.setSelected(!chkAutoNewline.isSelected());
@@ -728,14 +740,14 @@ public class MidiNewlineFixer extends JFrame {
         int selCount = resultsTable.getSelectedRowCount();
         if (selCount > 0) {
             btnFix.setText(selCount == 1
-                    ? "Correggi selezionato (1)"
-                    : "Correggi selezionati (" + selCount + ")");
-            btnFix.setToolTipText("Salva le modifiche solo per "
+                    ? "Elabora/Salva Selezionato (1)"
+                    : "Elabora/Salva Selezionati (" + selCount + ")");
+            btnFix.setToolTipText("Elabora e salva su disco solo "
                     + (selCount == 1 ? "il file selezionato" : "i " + selCount + " file selezionati")
                     + " nella tabella Risultati");
         } else {
-            btnFix.setText("Correggi");
-            btnFix.setToolTipText("Corregge i file eliminando i doppi a capo e gli a capo iniziali");
+            btnFix.setText("Elabora/Salva");
+            btnFix.setToolTipText("Elabora e salva i file eliminando i doppi a capo e applicando le opzioni selezionate");
         }
     }
 
@@ -1062,6 +1074,7 @@ public class MidiNewlineFixer extends JFrame {
         options.inputSource = selectedInputSource();
         options.outputFormat = selectedOutputFormat();
         options.uppercaseOutput = chkUppercase.isSelected();
+        options.accentsToApostrophe = chkAccentsToApostrophe.isSelected();
         options.dryRun = dryRun;
         options.createBackup = false;
         return options;
@@ -1096,13 +1109,13 @@ public class MidiNewlineFixer extends JFrame {
         for (int i = 0; i < rowEntries.size() && i < tableModel.getRowCount(); i++) {
             if (normalizePathKey(rowEntries.get(i).inputFile).equals(norm)) {
                 tableModel.setValueAt("Modificato", i, 1);
-                tableModel.setValueAt("Modifiche applicate (clicca Correggi per salvare)", i, 3);
+                tableModel.setValueAt("Modifiche applicate (clicca Elabora/Salva per salvare)", i, 3);
                 break;
             }
         }
         String name = (file.getFileName() != null) ? file.getFileName().toString() : file.toString();
         statusLabel.setText("Modifiche applicate in memoria per: " + name
-                + " — clicca 'Correggi' per salvare su disco (oppure 'Undo' per annullare).");
+                + " — clicca 'Elabora/Salva' per salvare su disco (oppure 'Undo' per annullare).");
         CommandLine.FileEntry entry = (previewedEntry != null && normalizePathKey(previewedEntry.inputFile).equals(norm))
                 ? previewedEntry
                 : new CommandLine.FileEntry(file, null);
@@ -1252,6 +1265,7 @@ public class MidiNewlineFixer extends JFrame {
         cmbInputSource.setEnabled(!busy);
         cmbOutputFormat.setEnabled(!busy);
         chkUppercase.setEnabled(!busy);
+        chkAccentsToApostrophe.setEnabled(!busy);
         resultsTable.setEnabled(!busy);
         previewPanel.setEditingLocked(busy);
     }

@@ -180,6 +180,8 @@ public final class CommandLine {
                 options.autoInsertNewlines = true;
             } else if (arg.equals("-uppercase") || arg.equals("--uppercase")) {
                 options.uppercaseOutput = true;
+            } else if (arg.equals("-accents-apostrophe") || arg.equals("--accents-apostrophe")) {
+                options.accentsToApostrophe = true;
             } else if (arg.equals("-fit-wordbox") || arg.equals("--fit-wordbox")) {
                 if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
                     System.err.println("Errore: manca il file .txt per " + arg);
@@ -459,7 +461,8 @@ public final class CommandLine {
         System.out.println("  -gap-ms <ms>       Pausa minima tra sillabe/note in ms (default: 1200, attiva -auto-newline)");
         System.out.println("  -input-format <f>  Formato input: auto, wordbox, tune1000, softkaraoke, solton, wx, xf, lyric, text");
         System.out.println("  -output-format <f> Formato output: keep, tune1000, softkaraoke, solton, wx, wordbox, xf, lyric, text");
-        System.out.println("  -uppercase         Converte il testo karaoke in output in TUTTO MAIUSCOLO");
+        System.out.println("  -uppercase            Converte il testo karaoke in output in TUTTO MAIUSCOLO");
+        System.out.println("  -accents-apostrophe   Converte lettere accentate (maiuscole/minuscole) in lettera+apice (es. à -> a', È -> E')");
         System.out.println("  -fit-wordbox <txt> Incastra il testo .txt nelle parole '?' del formato WORDBOX");
         System.out.println("  -dry-run           Solo analisi, nessuna scrittura su disco");
         System.out.println("  -backup            Crea copia .bak prima di sovrascrivere");
