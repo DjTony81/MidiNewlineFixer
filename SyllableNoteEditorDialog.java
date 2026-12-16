@@ -1,6 +1,7 @@
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -8,6 +9,9 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
@@ -37,6 +41,7 @@ import javax.sound.midi.Sequence;
 import javax.sound.midi.Sequencer;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -46,16 +51,21 @@ import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.KeyStroke;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.ListSelectionModel;
 import javax.swing.Timer;
 import javax.swing.event.ListSelectionEvent;
 import javax.swing.event.ListSelectionListener;
 import javax.swing.table.AbstractTableModel;
+import javax.swing.table.DefaultTableCellRenderer;
 
 /**
  * Advanced interactive piano-roll editor for snapping MIDI Lyric/Text syllables
@@ -85,6 +95,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         long tick;
         String displayText;
         boolean textEdited;
+        boolean freeText;
 
         SyllableRow(MidiFixer.PreviewEvent ev) {
             this.trackIndex = ev.trackIndex;
@@ -94,9 +105,14 @@ public class SyllableNoteEditorDialog extends JDialog {
             this.tick = ev.tick;
             this.displayText = MidiFixer.renderEventPayload(ev.payload, false);
             this.textEdited = false;
+            this.freeText = false;
         }
 
         SyllableRow(int trackIndex, long tick, String displayText) {
+            this(trackIndex, tick, displayText, false);
+        }
+
+        SyllableRow(int trackIndex, long tick, String displayText, boolean freeText) {
             this.trackIndex = trackIndex;
             this.eventIndex = -1;
             this.originalTick = tick;
@@ -104,6 +120,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             this.tick = tick;
             this.displayText = displayText;
             this.textEdited = true;
+            this.freeText = freeText;
         }
 
         SyllableRow copyOriginal() {
@@ -253,14 +270,53 @@ public class SyllableNoteEditorDialog extends JDialog {
         JButton exportTextBtn = new JButton("Esporta testo...");
         exportTextBtn.setToolTipText("Esporta le sillabe attuali in un file .txt (testo semplice o con separatore '|')");
         exportTextBtn.addActionListener(e -> exportText());
-        top.add(importTextBtn);
-        top.add(exportTextBtn);
 
-        root.add(top, BorderLayout.NORTH);
+        JPanel topRow2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JButton addFreeTextBtn = new JButton("+ Testo libero (Ctrl+N)");
+        addFreeTextBtn.setToolTipText("Inserisce testo libero (es. inizio o fine brano, o tick libero) non agganciato alle note");
+        addFreeTextBtn.addActionListener(e -> promptAddFreeText(-1L));
+        JButton toggleFreeTextBtn = new JButton("Testo libero (Ctrl+L)");
+        toggleFreeTextBtn.setToolTipText("Evidenzia/contrassegna la riga selezionata come testo libero (ignorato da Auto-aggancia e trascinabile liberamente)");
+        toggleFreeTextBtn.addActionListener(e -> toggleSelectedFreeText());
+        JButton deleteRowBtn = new JButton("Elimina (Canc)");
+        deleteRowBtn.setToolTipText("Elimina la riga/sillaba selezionata");
+        deleteRowBtn.addActionListener(e -> deleteSelectedSyllable());
+        topRow2.add(addFreeTextBtn);
+        topRow2.add(toggleFreeTextBtn);
+        topRow2.add(deleteRowBtn);
+        topRow2.add(importTextBtn);
+        topRow2.add(exportTextBtn);
+
+        JPanel topWrapper = new JPanel(new BorderLayout(0, 2));
+        topWrapper.add(top, BorderLayout.NORTH);
+        topWrapper.add(topRow2, BorderLayout.SOUTH);
+        root.add(topWrapper, BorderLayout.NORTH);
 
         // Left: Syllable table
         syllableTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         syllableTable.setRowHeight(22);
+        DefaultTableCellRenderer freeTextRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                boolean isFree = (row >= 0 && row < syllables.size() && syllables.get(row).freeText);
+                if (!isSelected) {
+                    if (isFree) {
+                        c.setBackground(new Color(218, 245, 230));
+                        c.setForeground(new Color(15, 95, 55));
+                    } else {
+                        c.setBackground(Color.WHITE);
+                        c.setForeground(Color.BLACK);
+                    }
+                }
+                if (isFree && column == 3) {
+                    setFont(getFont().deriveFont(Font.BOLD));
+                }
+                return c;
+            }
+        };
+        syllableTable.setDefaultRenderer(Object.class, freeTextRenderer);
         syllableTable.getColumnModel().getColumn(0).setPreferredWidth(38);
         syllableTable.getColumnModel().getColumn(0).setMaxWidth(50);
         syllableTable.getColumnModel().getColumn(1).setPreferredWidth(130);
@@ -294,7 +350,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         rollScroll.getHorizontalScrollBar().setUnitIncrement(32);
         rollScroll.getVerticalScrollBar().setUnitIncrement(24);
         rollScroll.setBorder(BorderFactory.createTitledBorder(
-                "Piano Roll — Clicca su una nota per agganciare la sillaba selezionata (o trascina la sillaba in alto)"));
+                "Piano Roll — Clicca su una nota per agganciare (trascina in alto; doppio clic nella fascia Sillabe per + Testo libero)"));
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tableScroll, rollScroll);
         split.setDividerLocation(310);
@@ -359,6 +415,36 @@ public class SyllableNoteEditorDialog extends JDialog {
             @Override
             public void actionPerformed(ActionEvent e) {
                 snapSelectedToAdjacentNote(1);
+            }
+        });
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_L, KeyEvent.CTRL_DOWN_MASK), "toggleFreeText");
+        root.getActionMap().put("toggleFreeText", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (!syllableTable.isEditing()) {
+                    toggleSelectedFreeText();
+                }
+            }
+        });
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_N, KeyEvent.CTRL_DOWN_MASK), "addFreeText");
+        root.getActionMap().put("addFreeText", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (!syllableTable.isEditing()) {
+                    promptAddFreeText(-1L);
+                }
+            }
+        });
+        syllableTable.getInputMap(JComponent.WHEN_FOCUSED).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0), "deleteSyllable");
+        syllableTable.getActionMap().put("deleteSyllable", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (!syllableTable.isEditing()) {
+                    deleteSelectedSyllable();
+                }
             }
         });
 
@@ -507,7 +593,15 @@ public class SyllableNoteEditorDialog extends JDialog {
         tableModel.fireTableRowsUpdated(idx, idx);
         pianoRoll.repaint();
         if (allowAutoAdvance && autoAdvanceCheck.isSelected() && idx + 1 < syllables.size()) {
-            selectSyllable(idx + 1, true);
+            int next = idx + 1;
+            while (next < syllables.size() && syllables.get(next).freeText) {
+                next++;
+            }
+            if (next < syllables.size()) {
+                selectSyllable(next, true);
+            } else {
+                updateStatus();
+            }
         } else {
             updateStatus();
         }
@@ -515,6 +609,10 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     private void snapSelectedToAdjacentNote(int dir) {
         if (selectedSyllableIdx < 0 || selectedSyllableIdx >= syllables.size() || activeNotes.isEmpty()) {
+            return;
+        }
+        if (syllables.get(selectedSyllableIdx).freeText) {
+            statusLabel.setText("Riga contrassegnata come Testo libero: trascinala sul Piano Roll o modifica il Tick (Ctrl+L per riattivare aggancio note).");
             return;
         }
         long curTick = syllables.get(selectedSyllableIdx).tick;
@@ -562,6 +660,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         int snapped = 0;
         for (int s = selectedSyllableIdx; s < syllables.size() && onsetIdx < onsets.size(); s++) {
             SyllableRow r = syllables.get(s);
+            if (r.freeText) {
+                continue;
+            }
             String trimmed = r.displayText.replace("\n", "").trim();
             if (trimmed.isEmpty()) {
                 // Keep pure-newline events attached to the previous syllable's tick
@@ -594,6 +695,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         int snapped = 0;
         for (int s = 0; s < syllables.size(); s++) {
             SyllableRow r = syllables.get(s);
+            if (r.freeText) {
+                continue;
+            }
             if (r.displayText.replace("\n", "").trim().isEmpty()) {
                 continue;
             }
@@ -634,6 +738,159 @@ public class SyllableNoteEditorDialog extends JDialog {
             }
         }
         return onsets;
+    }
+
+    private long getEndOfSongSuggestedTick() {
+        long maxT = timingInfo.totalTicks;
+        for (int i = 0; i < syllables.size(); i++) {
+            if (syllables.get(i).tick > maxT) {
+                maxT = syllables.get(i).tick;
+            }
+        }
+        return maxT + Math.max(1L, timingInfo.ppqn);
+    }
+
+    private void promptAddFreeText(long suggestedCustomTick) {
+        if (!stopActiveCellEdit()) {
+            return;
+        }
+        long customTick;
+        if (suggestedCustomTick >= 0) {
+            customTick = suggestedCustomTick;
+        } else if (playheadTick >= 0) {
+            customTick = playheadTick;
+        } else if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+            customTick = syllables.get(selectedSyllableIdx).tick;
+        } else {
+            customTick = 0L;
+        }
+        long endTick = getEndOfSongSuggestedTick();
+
+        JPanel panel = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(4, 4, 4, 4);
+        c.anchor = GridBagConstraints.WEST;
+        c.fill = GridBagConstraints.HORIZONTAL;
+
+        JTextField txtField = new JTextField(28);
+        JCheckBox chkNewline = new JCheckBox("Aggiungi a capo (0D) dopo il testo", true);
+        JRadioButton rbStart = new JRadioButton("Inizio brano (tick 0)", suggestedCustomTick < 0);
+        JRadioButton rbEnd = new JRadioButton("Fine brano (tick " + endTick + ")", false);
+        JRadioButton rbCustom = new JRadioButton("Tick libero:", suggestedCustomTick >= 0);
+        ButtonGroup bg = new ButtonGroup();
+        bg.add(rbStart);
+        bg.add(rbEnd);
+        bg.add(rbCustom);
+        JSpinner spnTick = new JSpinner(new SpinnerNumberModel(
+                Long.valueOf(Math.max(0L, customTick)), Long.valueOf(0L),
+                Long.valueOf(Math.max(endTick + timingInfo.ppqn * 32L, 1000000L)),
+                Long.valueOf(Math.max(1L, timingInfo.ppqn / 4))));
+        spnTick.setEnabled(rbCustom.isSelected());
+        rbStart.addActionListener(e -> spnTick.setEnabled(false));
+        rbEnd.addActionListener(e -> spnTick.setEnabled(false));
+        rbCustom.addActionListener(e -> spnTick.setEnabled(true));
+
+        c.gridx = 0; c.gridy = 0; c.gridwidth = 2; c.weightx = 1.0;
+        panel.add(new JLabel("Testo libero (es. titolo, (Strumentale), chiusura):"), c);
+        c.gridy = 1;
+        panel.add(txtField, c);
+        c.gridy = 2;
+        panel.add(chkNewline, c);
+        c.gridy = 3;
+        panel.add(rbStart, c);
+        c.gridy = 4;
+        panel.add(rbEnd, c);
+        c.gridy = 5; c.gridwidth = 1; c.weightx = 0.0;
+        panel.add(rbCustom, c);
+        c.gridx = 1; c.weightx = 1.0;
+        panel.add(spnTick, c);
+
+        int res = JOptionPane.showConfirmDialog(this, panel, "Inserisci testo libero",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (res != JOptionPane.OK_OPTION) {
+            return;
+        }
+        String text = txtField.getText();
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        long tick;
+        if (rbStart.isSelected()) {
+            tick = 0L;
+        } else if (rbEnd.isSelected()) {
+            tick = endTick;
+        } else {
+            tick = Math.max(0L, ((Number) spnTick.getValue()).longValue());
+        }
+        insertFreeTextRow(text, tick, chkNewline.isSelected());
+    }
+
+    int insertFreeTextRow(String text, long tick, boolean appendNewline) {
+        if (text == null || text.isEmpty()) {
+            return -1;
+        }
+        String fullText = text.replace("\r\n", "\n").replace('\r', '\n');
+        if (appendNewline && !fullText.endsWith("\n")) {
+            fullText = fullText + "\n";
+        }
+        long safeTick = Math.max(0L, tick);
+        SyllableRow newRow = new SyllableRow(defaultLyricTrackIndex, safeTick, fullText, true);
+        int insertIdx = syllables.size();
+        for (int i = 0; i < syllables.size(); i++) {
+            if (syllables.get(i).tick > safeTick) {
+                insertIdx = i;
+                break;
+            }
+        }
+        syllables.add(insertIdx, newRow);
+        lyricsReplaced = true;
+        dirty = true;
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+        }
+        tableModel.fireTableDataChanged();
+        updateRollSizes();
+        selectSyllable(insertIdx, true);
+        statusLabel.setText("Inserito testo libero \"" + cleanSingleLine(fullText) + "\" @ tick " + safeTick + ".");
+        return insertIdx;
+    }
+
+    void toggleSelectedFreeText() {
+        if (selectedSyllableIdx < 0 || selectedSyllableIdx >= syllables.size()) {
+            return;
+        }
+        SyllableRow r = syllables.get(selectedSyllableIdx);
+        r.freeText = !r.freeText;
+        tableModel.fireTableRowsUpdated(selectedSyllableIdx, selectedSyllableIdx);
+        pianoRoll.repaint();
+        statusLabel.setText(r.freeText
+                ? "Riga #" + (selectedSyllableIdx + 1) + " evidenziata come Testo libero (non agganciata alle note)."
+                : "Riga #" + (selectedSyllableIdx + 1) + " ripristinata come sillaba agganciabile alle note.");
+    }
+
+    void deleteSelectedSyllable() {
+        if (!stopActiveCellEdit()) {
+            return;
+        }
+        if (selectedSyllableIdx < 0 || selectedSyllableIdx >= syllables.size()) {
+            return;
+        }
+        int idx = selectedSyllableIdx;
+        syllables.remove(idx);
+        lyricsReplaced = true;
+        dirty = true;
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+        }
+        tableModel.fireTableDataChanged();
+        if (syllables.isEmpty()) {
+            selectedSyllableIdx = -1;
+        } else {
+            int next = Math.min(idx, syllables.size() - 1);
+            selectSyllable(next, false);
+        }
+        updateRollSizes();
+        updateStatus();
     }
 
     private void resetAll() {
@@ -1201,8 +1458,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         String selInfo = "";
         if (selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
             SyllableRow r = syllables.get(selectedSyllableIdx);
-            selInfo = "Sillaba #" + (selectedSyllableIdx + 1) + " \"" + cleanSingleLine(r.displayText)
-                    + "\" @ tick " + r.tick + " (nota: " + findNoteLabelAtTick(r.tick) + ")  |  ";
+            selInfo = (r.freeText ? "Testo libero #" : "Sillaba #") + (selectedSyllableIdx + 1)
+                    + " \"" + cleanSingleLine(r.displayText)
+                    + "\" @ tick " + r.tick + " (nota: " + (r.freeText ? "Libero" : findNoteLabelAtTick(r.tick)) + ")  |  ";
         }
         statusLabel.setText(selInfo + "Note nel canale: " + activeNotes.size()
                 + "  |  Modifiche pendenti: " + moved);
@@ -1234,7 +1492,7 @@ public class SyllableNoteEditorDialog extends JDialog {
 
         @Override
         public boolean isCellEditable(int rowIndex, int columnIndex) {
-            return columnIndex == 1;
+            return columnIndex == 1 || columnIndex == 2;
         }
 
         @Override
@@ -1244,14 +1502,17 @@ public class SyllableNoteEditorDialog extends JDialog {
                 case 0: return Integer.valueOf(rowIndex + 1);
                 case 1: return cleanSingleLine(r.displayText);
                 case 2: return Long.valueOf(r.tick);
-                case 3: return findNoteLabelAtTick(r.tick);
+                case 3: return r.freeText ? "Libero" : findNoteLabelAtTick(r.tick);
                 default: return "";
             }
         }
 
         @Override
         public void setValueAt(Object aValue, int rowIndex, int columnIndex) {
-            if (columnIndex == 1 && aValue != null) {
+            if (aValue == null || rowIndex < 0 || rowIndex >= syllables.size()) {
+                return;
+            }
+            if (columnIndex == 1) {
                 SyllableRow r = syllables.get(rowIndex);
                 String val = aValue.toString().replace("\u21b5", "\n");
                 if (!val.equals(r.displayText)) {
@@ -1261,6 +1522,24 @@ public class SyllableNoteEditorDialog extends JDialog {
                     fireTableRowsUpdated(rowIndex, rowIndex);
                     pianoRoll.repaint();
                     updateStatus();
+                }
+            } else if (columnIndex == 2) {
+                SyllableRow r = syllables.get(rowIndex);
+                try {
+                    long parsed = Long.parseLong(aValue.toString().trim());
+                    if (parsed < 0L) {
+                        parsed = 0L;
+                    }
+                    if (parsed != r.tick) {
+                        r.tick = parsed;
+                        dirty = true;
+                        fireTableRowsUpdated(rowIndex, rowIndex);
+                        updateRollSizes();
+                        scrollToTick(r.tick);
+                        updateStatus();
+                    }
+                } catch (NumberFormatException ignored) {
+                    // keep previous tick
                 }
             }
         }
@@ -1297,11 +1576,17 @@ public class SyllableNoteEditorDialog extends JDialog {
                         if (sIdx >= 0) {
                             selectSyllable(sIdx, false);
                             draggingSyllableIdx = sIdx;
+                        } else if (e.getClickCount() >= 2) {
+                            promptAddFreeText(xToTick(e.getX()));
                         }
                         return;
                     }
                     MidiFixer.MidiNote hit = hitTestNote(e.getPoint());
                     if (hit != null && selectedSyllableIdx >= 0 && selectedSyllableIdx < syllables.size()) {
+                        if (syllables.get(selectedSyllableIdx).freeText) {
+                            statusLabel.setText("Testo libero: non agganciato alle note (trascina nella fascia Sillabe, modifica il Tick, o premi Ctrl+L).");
+                            return;
+                        }
                         snapSyllableToTick(selectedSyllableIdx, hit.startTick, true);
                     }
                 }
@@ -1310,7 +1595,8 @@ public class SyllableNoteEditorDialog extends JDialog {
                 public void mouseDragged(MouseEvent e) {
                     if (draggingSyllableIdx >= 0 && draggingSyllableIdx < syllables.size()) {
                         long tick = xToTick(e.getX());
-                        if (!e.isShiftDown()) {
+                        boolean isFree = syllables.get(draggingSyllableIdx).freeText;
+                        if (!isFree && !e.isShiftDown()) {
                             // Magnetic snap to nearest note onset within 16 pixels
                             long bestTick = tick;
                             int bestPx = 16;
@@ -1477,18 +1763,27 @@ public class SyllableNoteEditorDialog extends JDialog {
                 int pw = Math.max(20, tw + 10);
                 int py = (i % 2 == 0) ? 5 : 24;
                 boolean sel = (i == selectedSyllableIdx);
+                boolean isFree = r.freeText;
 
                 if (sel) {
-                    g2.setColor(new Color(210, 45, 45, 140));
+                    g2.setColor(isFree ? new Color(25, 145, 85, 160) : new Color(210, 45, 45, 140));
                     g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_BEVEL,
                             0, new float[]{4, 4}, 0));
                     g2.drawLine(x, py + 17, x, getHeight());
                     g2.setStroke(new BasicStroke(1f));
                 }
 
-                g2.setColor(sel ? new Color(255, 232, 165) : new Color(235, 240, 250));
+                if (isFree) {
+                    g2.setColor(sel ? new Color(175, 238, 200) : new Color(212, 245, 226));
+                } else {
+                    g2.setColor(sel ? new Color(255, 232, 165) : new Color(235, 240, 250));
+                }
                 g2.fillRoundRect(x, py, pw, 17, 6, 6);
-                g2.setColor(sel ? new Color(190, 90, 0) : new Color(145, 160, 185));
+                if (isFree) {
+                    g2.setColor(sel ? new Color(15, 120, 65) : new Color(55, 155, 100));
+                } else {
+                    g2.setColor(sel ? new Color(190, 90, 0) : new Color(145, 160, 185));
+                }
                 g2.drawRoundRect(x, py, pw, 17, 6, 6);
 
                 // First visible char in red, matching main preview convention
