@@ -34,9 +34,46 @@ jobs:
         with:
           name: MidiNewlineFixer-jar
           path: MidiNewlineFixer.jar
+          retention-days: 14
 
       - name: Upload Windows EXE app-image
         uses: actions/upload-artifact@v4
         with:
           name: MidiNewlineFixer-windows
           path: dist/MidiNewlineFixer
+          retention-days: 14
+
+  cleanup-old-artifacts:
+    needs: build-windows
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete old artifacts (keep latest build only)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const currentRunId = context.runId;
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 }
+            );
+            let deleted = 0;
+            for (const art of artifacts) {
+              if (art.workflow_run && art.workflow_run.id === currentRunId) {
+                continue;
+              }
+              try {
+                await github.rest.actions.deleteArtifact({
+                  owner,
+                  repo,
+                  artifact_id: art.id,
+                });
+                deleted++;
+              } catch (err) {
+                core.warning(`Failed to delete artifact ${art.id}: ${err.message}`);
+              }
+            }
+            core.info(`Deleted ${deleted} old artifact(s); kept run ${currentRunId}.`);
