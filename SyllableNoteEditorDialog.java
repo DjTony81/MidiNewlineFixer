@@ -163,6 +163,7 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     private final JComboBox<ChannelItem> channelCombo = new JComboBox<ChannelItem>();
     private final JCheckBox autoAdvanceCheck = new JCheckBox("Auto-avanza al clic", true);
+    private final JCheckBox splitMergeClickCheck = new JCheckBox("Clic su sillaba: Dividi / Unisci", true);
     private final JButton playButton = new JButton("Play");
     private final JButton stopButton = new JButton("Stop");
     private final JLabel statusLabel = new JLabel(" ");
@@ -287,6 +288,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         topRow2.add(addFreeTextBtn);
         topRow2.add(toggleFreeTextBtn);
         topRow2.add(deleteRowBtn);
+        splitMergeClickCheck.setToolTipText("Nel Piano Roll: clicca dentro un rettangolo sillaba per dividere la parola in quel punto; clicca sul bordo destro / a destra del rettangolo per unirlo al precedente (trascina per spostare)");
+        topRow2.add(splitMergeClickCheck);
         topRow2.add(importTextBtn);
         topRow2.add(exportTextBtn);
 
@@ -353,7 +356,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         rollScroll.getHorizontalScrollBar().setUnitIncrement(32);
         rollScroll.getVerticalScrollBar().setUnitIncrement(24);
         rollScroll.setBorder(BorderFactory.createTitledBorder(
-                "Piano Roll — Clicca su una nota per agganciare (trascina in alto; doppio clic nella fascia Sillabe per + Testo libero)"));
+                "Piano Roll — Nota: aggancia | Rettangolo sillaba: clic interno = dividi, bordo destro = unisci col prec., trascina = sposta"));
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tableScroll, rollScroll);
         split.setDividerLocation(310);
@@ -912,6 +915,102 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         updateRollSizes();
         updateStatus();
+    }
+
+    boolean splitSyllableAt(int index, int charIndex) {
+        if (!stopActiveCellEdit()) {
+            return false;
+        }
+        if (index < 0 || index >= syllables.size()) {
+            return false;
+        }
+        SyllableRow r = syllables.get(index);
+        if (r.displayText == null || charIndex <= 0 || charIndex >= r.displayText.length()) {
+            return false;
+        }
+        String leftText = r.displayText.substring(0, charIndex);
+        String rightText = r.displayText.substring(charIndex);
+        long rightTick = computeSplitRightTick(index, r);
+
+        r.displayText = leftText;
+        r.textEdited = true;
+        SyllableRow rightRow = new SyllableRow(r.trackIndex, rightTick, rightText, r.freeText);
+        syllables.add(index + 1, rightRow);
+
+        dirty = true;
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+        }
+        tableModel.fireTableDataChanged();
+        updateRollSizes();
+        selectSyllable(index + 1, false);
+        statusLabel.setText("Sillaba #" + (index + 1) + " divisa in \"" + cleanSingleLine(leftText)
+                + "\" + \"" + cleanSingleLine(rightText) + "\" (@ tick " + rightTick + ").");
+        return true;
+    }
+
+    private long computeSplitRightTick(int index, SyllableRow r) {
+        long nextSylTick = (index + 1 < syllables.size()) ? syllables.get(index + 1).tick : -1L;
+        if (!r.freeText) {
+            for (int i = 0; i < activeNotes.size(); i++) {
+                long nt = activeNotes.get(i).startTick;
+                if (nt > r.tick) {
+                    if (nextSylTick < 0 || nt < nextSylTick) {
+                        return Math.min(MAX_MIDI_VLQ_TICK, nt);
+                    }
+                    break;
+                }
+            }
+        }
+        if (nextSylTick > r.tick) {
+            return Math.min(MAX_MIDI_VLQ_TICK, r.tick + Math.max(1L, (nextSylTick - r.tick) / 2L));
+        }
+        long step = Math.max(1L, timingInfo.ppqn / 4L);
+        return Math.min(MAX_MIDI_VLQ_TICK, r.tick + step);
+    }
+
+    boolean mergeSyllableWithPrevious(int index) {
+        if (!stopActiveCellEdit()) {
+            return false;
+        }
+        if (index <= 0 || index >= syllables.size()) {
+            return false;
+        }
+        SyllableRow prev = syllables.get(index - 1);
+        SyllableRow curr = syllables.remove(index);
+        String prevBefore = prev.displayText;
+        String currText = curr.displayText;
+        prev.displayText = prevBefore + currText;
+        prev.textEdited = true;
+
+        if (!lyricsReplaced && curr.eventIndex >= 0) {
+            long key = (((long) curr.trackIndex) << 32) | (curr.eventIndex & 0xFFFFFFFFL);
+            boolean hasSibling = false;
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow other = syllables.get(i);
+                if (other.trackIndex == curr.trackIndex && other.eventIndex == curr.eventIndex) {
+                    hasSibling = true;
+                    break;
+                }
+            }
+            if (hasSibling) {
+                partiallyDeletedKeys.add(Long.valueOf(key));
+            } else {
+                partiallyDeletedKeys.remove(Long.valueOf(key));
+                deletedEventKeys.add(Long.valueOf(key));
+            }
+        }
+
+        dirty = true;
+        if (tableScroll != null) {
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
+        }
+        tableModel.fireTableDataChanged();
+        updateRollSizes();
+        selectSyllable(index - 1, false);
+        statusLabel.setText("Unite \"" + cleanSingleLine(prevBefore) + "\" + \""
+                + cleanSingleLine(currText) + "\" -> \"" + cleanSingleLine(prev.displayText) + "\".");
+        return true;
     }
 
     private void resetAll() {
@@ -1663,19 +1762,74 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     // --- Piano Roll custom component ---
 
+    private static final class SyllableHit {
+        final int index;
+        final int splitCharIndex;
+        final int splitPixelX;
+        final boolean mergeWithPrevious;
+        final boolean exactHit;
+
+        SyllableHit(int index, int splitCharIndex, int splitPixelX, boolean mergeWithPrevious, boolean exactHit) {
+            this.index = index;
+            this.splitCharIndex = splitCharIndex;
+            this.splitPixelX = splitPixelX;
+            this.mergeWithPrevious = mergeWithPrevious;
+            this.exactHit = exactHit;
+        }
+    }
+
     private final class PianoRollPanel extends JPanel {
         private MidiFixer.MidiNote hoveredNote = null;
         private int draggingSyllableIdx = -1;
+        private int pressX = 0;
+        private int pressY = 0;
+        private boolean didDragSyllable = false;
+        private SyllableHit pendingPillHit = null;
+        private SyllableHit hoveredPillHit = null;
 
         PianoRollPanel() {
             setBackground(Color.WHITE);
             MouseAdapter mouse = new MouseAdapter() {
                 @Override
                 public void mouseMoved(MouseEvent e) {
+                    if (e.getY() < LYRIC_LANE_HEIGHT) {
+                        SyllableHit sh = hitTestSyllableDetail(e.getPoint());
+                        boolean changed = (hoveredNote != null) || !samePillHit(hoveredPillHit, sh);
+                        hoveredNote = null;
+                        hoveredPillHit = sh;
+                        if (changed) {
+                            if (sh != null && sh.exactHit && splitMergeClickCheck.isSelected()) {
+                                SyllableRow r = syllables.get(sh.index);
+                                if (sh.mergeWithPrevious && sh.index > 0) {
+                                    setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                                    String prevTxt = cleanSingleLine(syllables.get(sh.index - 1).displayText);
+                                    String curTxt = cleanSingleLine(r.displayText);
+                                    setToolTipText("Clicca qui per unire \"" + curTxt + "\" con \"" + prevTxt + "\"");
+                                } else if (sh.splitCharIndex > 0) {
+                                    setCursor(Cursor.getPredefinedCursor(Cursor.TEXT_CURSOR));
+                                    String l = cleanSingleLine(r.displayText.substring(0, sh.splitCharIndex));
+                                    String rt = cleanSingleLine(r.displayText.substring(sh.splitCharIndex));
+                                    setToolTipText("Clicca qui per dividere: \"" + l + " | " + rt + "\" (trascina per spostare)");
+                                } else {
+                                    setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                                    setToolTipText("Trascina per spostare la sillaba");
+                                }
+                            } else if (sh != null) {
+                                setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                                setToolTipText("Trascina per spostare la sillaba");
+                            } else {
+                                setCursor(Cursor.getDefaultCursor());
+                                setToolTipText("Doppio clic per inserire testo libero");
+                            }
+                            repaint();
+                        }
+                        return;
+                    }
                     MidiFixer.MidiNote hit = hitTestNote(e.getPoint());
-                    if (hit != hoveredNote) {
+                    if (hit != hoveredNote || hoveredPillHit != null) {
                         hoveredNote = hit;
-                        setCursor(hit != null || hitTestSyllable(e.getPoint()) >= 0
+                        hoveredPillHit = null;
+                        setCursor(hit != null
                                 ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                                 : Cursor.getDefaultCursor());
                         setToolTipText(hit != null
@@ -1686,12 +1840,31 @@ public class SyllableNoteEditorDialog extends JDialog {
                 }
 
                 @Override
+                public void mouseExited(MouseEvent e) {
+                    if (hoveredNote != null || hoveredPillHit != null) {
+                        hoveredNote = null;
+                        hoveredPillHit = null;
+                        repaint();
+                    }
+                }
+
+                @Override
                 public void mousePressed(MouseEvent e) {
+                    if (!javax.swing.SwingUtilities.isLeftMouseButton(e)) {
+                        return;
+                    }
                     if (e.getY() < LYRIC_LANE_HEIGHT) {
-                        int sIdx = hitTestSyllable(e.getPoint());
-                        if (sIdx >= 0) {
-                            selectSyllable(sIdx, false);
-                            draggingSyllableIdx = sIdx;
+                        pressX = e.getX();
+                        pressY = e.getY();
+                        didDragSyllable = false;
+                        pendingPillHit = null;
+                        SyllableHit sh = hitTestSyllableDetail(e.getPoint());
+                        if (sh != null) {
+                            selectSyllable(sh.index, false);
+                            draggingSyllableIdx = sh.index;
+                            if (sh.exactHit) {
+                                pendingPillHit = sh;
+                            }
                         } else if (e.getClickCount() >= 2) {
                             promptAddFreeText(xToTick(e.getX()));
                         }
@@ -1710,6 +1883,13 @@ public class SyllableNoteEditorDialog extends JDialog {
                 @Override
                 public void mouseDragged(MouseEvent e) {
                     if (draggingSyllableIdx >= 0 && draggingSyllableIdx < syllables.size()) {
+                        if (!didDragSyllable) {
+                            if (Math.abs(e.getX() - pressX) <= 3 && Math.abs(e.getY() - pressY) <= 3) {
+                                return;
+                            }
+                            didDragSyllable = true;
+                            pendingPillHit = null;
+                        }
                         long tick = xToTick(e.getX());
                         boolean isFree = syllables.get(draggingSyllableIdx).freeText;
                         if (!isFree && !e.isShiftDown()) {
@@ -1732,11 +1912,39 @@ public class SyllableNoteEditorDialog extends JDialog {
 
                 @Override
                 public void mouseReleased(MouseEvent e) {
+                    if (!javax.swing.SwingUtilities.isLeftMouseButton(e)) {
+                        return;
+                    }
+                    if (!didDragSyllable && splitMergeClickCheck.isSelected() && pendingPillHit != null) {
+                        SyllableHit sh = pendingPillHit;
+                        if (sh.mergeWithPrevious && sh.index > 0) {
+                            mergeSyllableWithPrevious(sh.index);
+                        } else if (sh.splitCharIndex > 0) {
+                            splitSyllableAt(sh.index, sh.splitCharIndex);
+                        }
+                        hoveredPillHit = hitTestSyllableDetail(e.getPoint());
+                        repaint();
+                    }
                     draggingSyllableIdx = -1;
+                    pendingPillHit = null;
+                    didDragSyllable = false;
                 }
             };
             addMouseListener(mouse);
             addMouseMotionListener(mouse);
+        }
+
+        private boolean samePillHit(SyllableHit a, SyllableHit b) {
+            if (a == b) {
+                return true;
+            }
+            if (a == null || b == null) {
+                return false;
+            }
+            return a.index == b.index && a.splitCharIndex == b.splitCharIndex
+                    && a.splitPixelX == b.splitPixelX
+                    && a.mergeWithPrevious == b.mergeWithPrevious
+                    && a.exactHit == b.exactHit;
         }
 
         private MidiFixer.MidiNote hitTestNote(Point p) {
@@ -1755,12 +1963,55 @@ public class SyllableNoteEditorDialog extends JDialog {
             return null;
         }
 
-        private int hitTestSyllable(Point p) {
-            if (p.y < 0 || p.y >= LYRIC_LANE_HEIGHT) {
-                return -1;
+        private int firstVisibleCharIndex(String label) {
+            for (int k = 0; k < label.length(); k++) {
+                if (!Character.isWhitespace(label.charAt(k))) {
+                    return k;
+                }
             }
-            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.PLAIN, 11.5f));
-            // 1. Exact pill hit in reverse paint order (topmost pill wins, respecting row parity)
+            return -1;
+        }
+
+        private int measureLabelWidth(String label, FontMetrics fmBase, FontMetrics fmBold) {
+            int firstVis = firstVisibleCharIndex(label);
+            if (firstVis < 0) {
+                return fmBase.stringWidth(label);
+            }
+            int w = 0;
+            if (firstVis > 0) {
+                w += fmBase.stringWidth(label.substring(0, firstVis));
+            }
+            w += fmBold.stringWidth(label.substring(firstVis, firstVis + 1));
+            if (firstVis + 1 < label.length()) {
+                w += fmBase.stringWidth(label.substring(firstVis + 1));
+            }
+            return w;
+        }
+
+        private int[] computeCharBoundaries(String label, FontMetrics fmBase, FontMetrics fmBold) {
+            int n = label.length();
+            int[] bx = new int[n + 1];
+            int firstVis = firstVisibleCharIndex(label);
+            int cur = 0;
+            bx[0] = 0;
+            for (int k = 0; k < n; k++) {
+                String ch = label.substring(k, k + 1);
+                cur += (k == firstVis) ? fmBold.stringWidth(ch) : fmBase.stringWidth(ch);
+                bx[k + 1] = cur;
+            }
+            return bx;
+        }
+
+        private SyllableHit hitTestSyllableDetail(Point p) {
+            if (p.y < 0 || p.y >= LYRIC_LANE_HEIGHT) {
+                return null;
+            }
+            Font baseFont = getFont().deriveFont(Font.PLAIN, 11.5f);
+            Font boldFont = baseFont.deriveFont(Font.BOLD);
+            FontMetrics fmBase = getFontMetrics(baseFont);
+            FontMetrics fmBold = getFontMetrics(boldFont);
+
+            // 1. Exact pill interior hit in reverse paint order (topmost pill wins)
             for (int i = syllables.size() - 1; i >= 0; i--) {
                 SyllableRow r = syllables.get(i);
                 int x = tickToX(r.tick);
@@ -1769,12 +2020,52 @@ public class SyllableNoteEditorDialog extends JDialog {
                 if (label.isEmpty()) {
                     label = "\u00b7";
                 }
-                int pw = Math.max(20, fm.stringWidth(label) + 10);
+                int tw = measureLabelWidth(label, fmBase, fmBold);
+                int pw = Math.max(20, tw + 10);
                 if (p.x >= x && p.x <= x + pw && p.y >= py && p.y <= py + 17) {
-                    return i;
+                    int mergeZoneStart = x + pw - 6;
+                    if (i > 0 && p.x >= mergeZoneStart) {
+                        return new SyllableHit(i, -1, -1, true, true);
+                    }
+                    if (r.displayText.length() >= 2) {
+                        int relX = p.x - (x + 5);
+                        if (relX >= 2 && relX <= tw - 2) {
+                            int[] bx = computeCharBoundaries(label, fmBase, fmBold);
+                            int bestK = -1;
+                            int bestDist = Integer.MAX_VALUE;
+                            for (int k = 1; k < r.displayText.length(); k++) {
+                                int d = Math.abs(relX - bx[k]);
+                                if (d < bestDist) {
+                                    bestDist = d;
+                                    bestK = k;
+                                }
+                            }
+                            if (bestK > 0) {
+                                return new SyllableHit(i, bestK, x + 5 + bx[bestK], false, true);
+                            }
+                        }
+                    }
+                    return new SyllableHit(i, -1, -1, false, true);
                 }
             }
-            // 2. Fallback: nearest syllable on the clicked row within 28px
+
+            // 2. Just to the right of a pill (merge with previous if i > 0)
+            for (int i = syllables.size() - 1; i >= 1; i--) {
+                SyllableRow r = syllables.get(i);
+                int x = tickToX(r.tick);
+                int py = (i % 2 == 0) ? 5 : 24;
+                String label = cleanSingleLine(r.displayText);
+                if (label.isEmpty()) {
+                    label = "\u00b7";
+                }
+                int tw = measureLabelWidth(label, fmBase, fmBold);
+                int pw = Math.max(20, tw + 10);
+                if (p.x > x + pw && p.x <= x + pw + 10 && p.y >= py && p.y <= py + 17) {
+                    return new SyllableHit(i, -1, -1, true, true);
+                }
+            }
+
+            // 3. Fallback: nearest syllable on the clicked row within 28px (select/drag only)
             int clickedRow = (p.y < 23) ? 0 : 1;
             int bestIdx = -1;
             int bestDist = 28;
@@ -1789,7 +2080,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                     bestIdx = i;
                 }
             }
-            return bestIdx;
+            return (bestIdx >= 0) ? new SyllableHit(bestIdx, -1, -1, false, false) : null;
         }
 
         @Override
@@ -1864,6 +2155,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             Font boldFont = baseFont.deriveFont(Font.BOLD);
             g2.setFont(baseFont);
             FontMetrics fm = g2.getFontMetrics();
+            FontMetrics fmBold = g2.getFontMetrics(boldFont);
 
             for (int i = 0; i < syllables.size(); i++) {
                 SyllableRow r = syllables.get(i);
@@ -1875,7 +2167,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 if (label.isEmpty()) {
                     label = "\u00b7";
                 }
-                int tw = fm.stringWidth(label);
+                int tw = measureLabelWidth(label, fm, fmBold);
                 int pw = Math.max(20, tw + 10);
                 int py = (i % 2 == 0) ? 5 : 24;
                 boolean sel = (i == selectedSyllableIdx);
@@ -1934,6 +2226,22 @@ public class SyllableNoteEditorDialog extends JDialog {
                     g2.setFont(baseFont);
                     g2.setColor(Color.GRAY);
                     g2.drawString(label, tx, ty);
+                }
+
+                if (splitMergeClickCheck.isSelected() && hoveredPillHit != null
+                        && hoveredPillHit.exactHit && hoveredPillHit.index == i) {
+                    if (hoveredPillHit.mergeWithPrevious && i > 0) {
+                        g2.setColor(new Color(220, 75, 20));
+                        g2.fillRoundRect(x + pw - 5, py, 14, 17, 5, 5);
+                        g2.setColor(Color.WHITE);
+                        g2.setFont(boldFont);
+                        g2.drawString("\u00ab", x + pw - 2, py + 12);
+                    } else if (hoveredPillHit.splitCharIndex > 0 && hoveredPillHit.splitPixelX >= 0) {
+                        g2.setColor(new Color(220, 30, 30));
+                        g2.setStroke(new BasicStroke(1.8f));
+                        g2.drawLine(hoveredPillHit.splitPixelX, py + 1, hoveredPillHit.splitPixelX, py + 16);
+                        g2.setStroke(new BasicStroke(1f));
+                    }
                 }
             }
 

@@ -58,6 +58,7 @@ public class MidiFixerTest {
         testAccentsToApostropheOption();
         testFreeTextInsertionStartAndEnd();
         testSingleUnsyncedTextEventIgnored();
+        testSplitAndMergeSyllablesEdits();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2187,6 +2188,54 @@ public class MidiFixerTest {
 
         passed++;
         System.out.println("PASS: testSingleUnsyncedTextEventIgnored");
+    }
+
+    private static void testSplitAndMergeSyllablesEdits() throws Exception {
+        byte[] smf = buildSmf(buildTrack(
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x05, "cantare".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                rawEvent(240, new byte[]{(byte) 0x90, 64, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 64, 0}),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData before = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals(1, before.beforeEvents.size(), "initial 1 lyric event");
+        MidiFixer.PreviewEvent ev0 = before.beforeEvents.get(0);
+
+        // 1. Split "cantare" at index 3 -> "can" @ 480 + "tare" @ 960
+        List<MidiFixer.SyllableMove> splitMoves = new ArrayList<MidiFixer.SyllableMove>();
+        splitMoves.add(new MidiFixer.SyllableMove(ev0.trackIndex, ev0.eventIndex, ev0.tick,
+                MidiFixer.encodeEditedText("can")));
+        List<MidiFixer.SyllableSpec> splitIns = new ArrayList<MidiFixer.SyllableSpec>();
+        splitIns.add(new MidiFixer.SyllableSpec(ev0.trackIndex, 960L, MidiFixer.META_LYRIC,
+                MidiFixer.encodeEditedText("tare")));
+        byte[] afterSplit = MidiFixer.applySyllableEdits(smf, splitMoves, null, ev0.trackIndex, splitIns);
+        MidiFixer.PreviewData splitPrev = MidiFixer.buildPreview(afterSplit, new MidiFixer.Options());
+        assertEquals(2, splitPrev.beforeEvents.size(), "after split: 2 lyric events");
+        assertEquals("can", MidiFixer.renderEventPayload(splitPrev.beforeEvents.get(0).payload, false), "left half text");
+        assertEquals(480L, splitPrev.beforeEvents.get(0).tick, "left half tick");
+        assertEquals("tare", MidiFixer.renderEventPayload(splitPrev.beforeEvents.get(1).payload, false), "right half text");
+        assertEquals(960L, splitPrev.beforeEvents.get(1).tick, "right half tick");
+
+        // 2. Merge right half ("tare") back into previous ("can") -> "cantare" @ 480
+        MidiFixer.PreviewEvent s0 = splitPrev.beforeEvents.get(0);
+        MidiFixer.PreviewEvent s1 = splitPrev.beforeEvents.get(1);
+        List<MidiFixer.SyllableMove> mergeMoves = new ArrayList<MidiFixer.SyllableMove>();
+        mergeMoves.add(new MidiFixer.SyllableMove(s0.trackIndex, s0.eventIndex, s0.tick,
+                MidiFixer.encodeEditedText(MidiFixer.renderEventPayload(s0.payload, false)
+                        + MidiFixer.renderEventPayload(s1.payload, false))));
+        Set<Long> mergeDel = new LinkedHashSet<Long>();
+        mergeDel.add(Long.valueOf((((long) s1.trackIndex) << 32) | (s1.eventIndex & 0xFFFFFFFFL)));
+        byte[] afterMerge = MidiFixer.applySyllableEdits(afterSplit, mergeMoves, mergeDel, s0.trackIndex, null);
+        MidiFixer.PreviewData mergePrev = MidiFixer.buildPreview(afterMerge, new MidiFixer.Options());
+        assertEquals(1, mergePrev.beforeEvents.size(), "after merge: 1 lyric event");
+        assertEquals("cantare", MidiFixer.renderEventPayload(mergePrev.beforeEvents.get(0).payload, false), "merged text restored");
+        assertEquals(480L, mergePrev.beforeEvents.get(0).tick, "merged tick preserved");
+        assertTrue(MidiSystem.getSequence(new ByteArrayInputStream(afterMerge)) != null, "valid SMF after split+merge");
+
+        passed++;
+        System.out.println("PASS: testSplitAndMergeSyllablesEdits");
     }
 
     private static void deleteTree(Path dir) {
