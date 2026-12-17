@@ -159,6 +159,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private int defaultLyricTrackIndex = 0;
     private int defaultLyricMetaType = MidiFixer.META_LYRIC;
     private boolean lyricsReplaced = false;
+    private boolean wordBoxBoundariesEdited = false;
     private File lastTextDir;
 
     private final JComboBox<ChannelItem> channelCombo = new JComboBox<ChannelItem>();
@@ -936,6 +937,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         r.textEdited = true;
         SyllableRow rightRow = new SyllableRow(r.trackIndex, rightTick, rightText, r.freeText);
         syllables.add(index + 1, rightRow);
+        if (defaultLyricMetaType == MidiFixer.META_WORDBOX) {
+            wordBoxBoundariesEdited = true;
+        }
 
         dirty = true;
         if (tableScroll != null) {
@@ -951,6 +955,9 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     private long computeSplitRightTick(int index, SyllableRow r) {
         long nextSylTick = (index + 1 < syllables.size()) ? syllables.get(index + 1).tick : -1L;
+        if (nextSylTick >= 0 && nextSylTick <= r.tick) {
+            return r.tick;
+        }
         if (!r.freeText) {
             for (int i = 0; i < activeNotes.size(); i++) {
                 long nt = activeNotes.get(i).startTick;
@@ -982,6 +989,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         String currText = curr.displayText;
         prev.displayText = prevBefore + currText;
         prev.textEdited = true;
+        if (defaultLyricMetaType == MidiFixer.META_WORDBOX) {
+            wordBoxBoundariesEdited = true;
+        }
 
         if (!lyricsReplaced && curr.eventIndex >= 0) {
             long key = (((long) curr.trackIndex) << 32) | (curr.eventIndex & 0xFFFFFFFFL);
@@ -1020,6 +1030,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             syllables.add(new SyllableRow(originalPreviewEvents.get(i)));
         }
         lyricsReplaced = false;
+        wordBoxBoundariesEdited = false;
         deletedEventKeys.clear();
         partiallyDeletedKeys.clear();
         dirty = false;
@@ -1409,6 +1420,31 @@ public class SyllableNoteEditorDialog extends JDialog {
     }
 
     private byte[] buildUpdatedMidiBytes(boolean showEncodingError) {
+        if (wordBoxBoundariesEdited && defaultLyricMetaType == MidiFixer.META_WORDBOX) {
+            List<MidiFixer.SyllableSpec> lyricSpecs = new ArrayList<MidiFixer.SyllableSpec>(syllables.size());
+            for (int i = 0; i < syllables.size(); i++) {
+                SyllableRow r = syllables.get(i);
+                try {
+                    byte[] pay = MidiFixer.encodeEditedText(r.displayText);
+                    lyricSpecs.add(new MidiFixer.SyllableSpec(r.trackIndex, r.tick, MidiFixer.META_LYRIC, pay));
+                } catch (IllegalArgumentException ex) {
+                    if (showEncodingError) {
+                        JOptionPane.showMessageDialog(this,
+                                "Carattere non supportato nella sillaba #" + (i + 1) + ": " + r.displayText,
+                                "Errore codifica", JOptionPane.ERROR_MESSAGE);
+                    }
+                    return null;
+                }
+            }
+            byte[] withLyrics = MidiFixer.replaceSyllables(baseMidiBytes, originalEventKeys, defaultLyricTrackIndex, lyricSpecs);
+            MidiFixer.Options wbOpts = new MidiFixer.Options();
+            wbOpts.inputSource = MidiFixer.InputLyricSource.LYRIC;
+            wbOpts.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+            wbOpts.stripAllRightsReserved = false;
+            wbOpts.stripLeadingNewlines = false;
+            MidiFixer.Result wbRes = MidiFixer.fixBytes(withLyrics, wbOpts);
+            return (wbRes.validMidi && wbRes.outputBytes != null) ? wbRes.outputBytes : withLyrics;
+        }
         if (lyricsReplaced) {
             List<MidiFixer.SyllableSpec> specs = new ArrayList<MidiFixer.SyllableSpec>(syllables.size());
             for (int i = 0; i < syllables.size(); i++) {
