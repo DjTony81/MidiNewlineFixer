@@ -289,7 +289,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         topRow2.add(addFreeTextBtn);
         topRow2.add(toggleFreeTextBtn);
         topRow2.add(deleteRowBtn);
-        splitMergeClickCheck.setToolTipText("Nel Piano Roll: clicca dentro un rettangolo sillaba per dividere la parola in quel punto; clicca sul bordo destro / a destra del rettangolo per unirlo al precedente (trascina per spostare)");
+        splitMergeClickCheck.setToolTipText("Nel Piano Roll: clicca dentro un rettangolo sillaba per dividere la parola in quel punto; clicca sul bordo sinistro / a sinistra del rettangolo per unirlo al precedente (trascina per spostare)");
         topRow2.add(splitMergeClickCheck);
         topRow2.add(importTextBtn);
         topRow2.add(exportTextBtn);
@@ -357,7 +357,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         rollScroll.getHorizontalScrollBar().setUnitIncrement(32);
         rollScroll.getVerticalScrollBar().setUnitIncrement(24);
         rollScroll.setBorder(BorderFactory.createTitledBorder(
-                "Piano Roll — Nota: aggancia | Rettangolo sillaba: clic interno = dividi, bordo destro = unisci col prec., trascina = sposta"));
+                "Piano Roll — Nota: aggancia | Rettangolo sillaba: clic interno = dividi, bordo sinistro = unisci col prec., trascina = sposta"));
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tableScroll, rollScroll);
         split.setDividerLocation(310);
@@ -2059,8 +2059,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 int tw = measureLabelWidth(label, fmBase, fmBold);
                 int pw = Math.max(20, tw + 10);
                 if (p.x >= x && p.x <= x + pw && p.y >= py && p.y <= py + 17) {
-                    int mergeZoneStart = x + pw - 6;
-                    if (i > 0 && p.x >= mergeZoneStart) {
+                    if (i > 0 && p.x <= x + 6) {
                         return new SyllableHit(i, -1, -1, true, true);
                     }
                     if (r.displayText.length() >= 2) {
@@ -2085,18 +2084,12 @@ public class SyllableNoteEditorDialog extends JDialog {
                 }
             }
 
-            // 2. Just to the right of a pill (merge with previous if i > 0)
+            // 2. Just to the left of a pill (merge with previous if i > 0)
             for (int i = syllables.size() - 1; i >= 1; i--) {
                 SyllableRow r = syllables.get(i);
                 int x = tickToX(r.tick);
                 int py = (i % 2 == 0) ? 5 : 24;
-                String label = cleanSingleLine(r.displayText);
-                if (label.isEmpty()) {
-                    label = "\u00b7";
-                }
-                int tw = measureLabelWidth(label, fmBase, fmBold);
-                int pw = Math.max(20, tw + 10);
-                if (p.x > x + pw && p.x <= x + pw + 10 && p.y >= py && p.y <= py + 17) {
+                if (p.x >= x - 10 && p.x < x && p.y >= py && p.y <= py + 17) {
                     return new SyllableHit(i, -1, -1, true, true);
                 }
             }
@@ -2268,10 +2261,10 @@ public class SyllableNoteEditorDialog extends JDialog {
                         && hoveredPillHit.exactHit && hoveredPillHit.index == i) {
                     if (hoveredPillHit.mergeWithPrevious && i > 0) {
                         g2.setColor(new Color(220, 75, 20));
-                        g2.fillRoundRect(x + pw - 5, py, 14, 17, 5, 5);
+                        g2.fillRoundRect(x - 9, py, 14, 17, 5, 5);
                         g2.setColor(Color.WHITE);
                         g2.setFont(boldFont);
-                        g2.drawString("\u00ab", x + pw - 2, py + 12);
+                        g2.drawString("\u00ab", x - 6, py + 12);
                     } else if (hoveredPillHit.splitCharIndex > 0 && hoveredPillHit.splitPixelX >= 0) {
                         g2.setColor(new Color(220, 30, 30));
                         g2.setStroke(new BasicStroke(1.8f));
