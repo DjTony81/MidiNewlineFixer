@@ -394,6 +394,11 @@ public final class CommandLine {
                 } else if (res.wordBoxQuestionMarks) {
                     System.out.println("[WORDBOX (?)] " + entry.inputFile
                             + " -> WORDBOX mascherato con '?' (usa -fit-wordbox <file.txt>)");
+                } else if (res.unsyncedSingleText) {
+                    if (!quiet) {
+                        System.out.println("[OK] " + entry.inputFile
+                                + " -> solo 1 evento Text non sincronizzato (ignorato)");
+                    }
                 } else if (!quiet) {
                     System.out.println("[OK] " + entry.inputFile + " -> nessun doppio a capo");
                 }

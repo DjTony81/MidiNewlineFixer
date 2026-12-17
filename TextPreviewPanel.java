@@ -696,6 +696,9 @@ public class TextPreviewPanel extends JPanel {
                     + " (" + CommandLine.formatDetails(currentPreview.fixResult) + ")"
                     + " | Righe: " + bLines + " -> " + aLines + srcNote + chordNote;
             infoLabel.setForeground(new Color(0, 115, 0));
+        } else if (currentPreview.fixResult.unsyncedSingleText) {
+            summary = fileName + " — Solo 1 evento Text non sincronizzato (ignorato) | Righe: " + bLines + srcNote + chordNote;
+            infoLabel.setForeground(new Color(80, 80, 80));
         } else {
             summary = fileName + " — Nessuna correzione necessaria | Righe: " + bLines + srcNote + chordNote;
             infoLabel.setForeground(new Color(80, 80, 80));
