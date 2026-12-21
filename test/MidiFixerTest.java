@@ -43,6 +43,7 @@ public class MidiFixerTest {
         testAutoConvertFormat1ToFormat0();
         testFormat0PreservesMidiPortAndSkipsTruncatedMerge();
         testStripAllRightsReservedFirstLine();
+        testStripLeadingSpacesAtLineStarts();
         testExtractMidiNotesAndSyllableRetiming();
         testAutoInsertNewlinesByLengthAndTimeGap();
         testImportExportLyricsAndReplaceSyllables();
@@ -688,7 +689,7 @@ public class MidiFixerTest {
                 endOfTrack(10)
         ));
         MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
-        assertEquals("Riga1\nRiga2\n  Riga3\n Mondo", prev.afterText, "no double blank lines survive");
+        assertEquals("Riga1\nRiga2\nRiga3\nMondo", prev.afterText, "no double blank lines or leading line spaces survive");
         // Verify idempotence
         MidiFixer.Result second = MidiFixer.fixBytes(prev.baseAfterBytes, new MidiFixer.Options());
         assertEquals(0, second.totalFixes(), "idempotent after fix");
@@ -894,6 +895,81 @@ public class MidiFixerTest {
         ));
         MidiFixer.PreviewData mixedPrev = MidiFixer.buildPreview(mixedNoticeSmf, new MidiFixer.Options());
         assertEquals("Riga 2", mixedPrev.afterText, "FF 01 removed by priority and All rights reserved stripped");
+
+        // 7. WORDBOX preceded by Soft Karaoke @K/@T/@L headers must still strip "ALL RIGHTS RESERVED"
+        byte[] wbWithKarHeadersSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@TLyrics".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@LENGL".getBytes(StandardCharsets.ISO_8859_1)),
+                wordBoxSysEx(0, 0x04, "ALL RIGHTS RESERVED \r"),
+                wordBoxSysEx(0, 0x05, "COL TEMPO\r"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0}),
+                wordBoxSysEx(0, 0x08, ""),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 10}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 20}),
+                rawEvent(480, new byte[]{(byte) 0xB0, 0x1F, 0}),
+                wordBoxSysEx(0, 0x08, ""),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(120, new byte[]{(byte) 0xB0, 0x1F, 9}),
+                endOfTrack(100)
+        ));
+        MidiFixer.PreviewData wbKarPrev = MidiFixer.buildPreview(wbWithKarHeadersSmf, new MidiFixer.Options());
+        assertEquals("COL TEMPO\n", wbKarPrev.afterText, "WORDBOX after @K/@T/@L headers strips ALL RIGHTS RESERVED");
+        assertTrue(wbKarPrev.fixResult.modified(), "WORDBOX with ALL RIGHTS RESERVED marked modified");
+        assertEquals(480L, wbKarPrev.afterEvents.get(0).tick, "WORDBOX first kept syllable tick preserved");
+
+        // 8. Soft Karaoke FF 01 preceded by @K/@T/@L headers must still strip "All rights reserved"
+        byte[] karTextSmf = buildSmf(buildTrack(
+                metaEvent(0, 0x01, "@KMIDI KARAOKE FILE".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@TLyrics".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "@LENGL".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(10, 0x01, "All rights reserved\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x01, "Prima riga".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData karTextPrev = MidiFixer.buildPreview(karTextSmf, new MidiFixer.Options());
+        assertTrue(!karTextPrev.afterText.toLowerCase(Locale.ROOT).contains("rights reserved"),
+                "Soft Karaoke FF 01 after @K/@T/@L headers strips All rights reserved");
+        assertTrue(karTextPrev.afterText.contains("Prima riga"), "Soft Karaoke lyric kept after stripping");
+        passed++;
+    }
+
+    private static void testStripLeadingSpacesAtLineStarts() throws Exception {
+        // 1. Multi-event and intra-event leading spaces at start of lines stripped; mid-line spaces kept
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(100, 0x05, "   Prima ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, " riga\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, " ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(50, 0x05, "  Seconda\r   Terza ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(100, 0x05, " parola".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(smf, new MidiFixer.Options());
+        assertEquals("Prima  riga\nSeconda\nTerza  parola", prev.afterText,
+                "leading spaces stripped at every line start while mid-line spaces preserved");
+        assertEquals(100L, prev.afterEvents.get(0).tick, "first event tick preserved");
+        assertEquals(300L, prev.afterEvents.get(2).tick, "delta folded across removed space-only event");
+
+        // 2. Idempotence check
+        MidiFixer.Result second = MidiFixer.fixBytes(prev.baseAfterBytes, new MidiFixer.Options());
+        assertEquals(0, second.totalFixes(), "idempotent after stripping leading line spaces");
+
+        // 3. WORDBOX line with leading space (e.g. " KAR VERSION BY AGIAMBRO\r")
+        byte[] wbSmf = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "  PRIMA RIGA\r"),
+                wordBoxSysEx(0, 0x05, " KAR VERSION\r"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0}),
+                wordBoxSysEx(0, 0x08, ""),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 12}),
+                rawEvent(480, new byte[]{(byte) 0xB0, 0x1F, 0}),
+                wordBoxSysEx(0, 0x08, ""),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 5}),
+                rawEvent(120, new byte[]{(byte) 0xB0, 0x1F, 12}),
+                endOfTrack(100)
+        ));
+        MidiFixer.PreviewData wbPrev = MidiFixer.buildPreview(wbSmf, new MidiFixer.Options());
+        assertEquals("PRIMA RIGA\nKAR VERSION\n", wbPrev.afterText, "WORDBOX leading line spaces stripped");
         passed++;
     }
 

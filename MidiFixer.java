@@ -91,6 +91,7 @@ public final class MidiFixer {
         public boolean fixCrossEvent = true;
         public boolean collapseDuplicates = true;
         public boolean stripLeadingNewlines = true;
+        public boolean stripLeadingLineSpaces = true;
         public boolean stripAllRightsReserved = true;
         public boolean autoInsertNewlines = false;
         public int autoNewlineMaxChars = 36;
@@ -110,6 +111,7 @@ public final class MidiFixer {
             o.fixCrossEvent = this.fixCrossEvent;
             o.collapseDuplicates = this.collapseDuplicates;
             o.stripLeadingNewlines = this.stripLeadingNewlines;
+            o.stripLeadingLineSpaces = this.stripLeadingLineSpaces;
             o.stripAllRightsReserved = this.stripAllRightsReserved;
             o.autoInsertNewlines = this.autoInsertNewlines;
             o.autoNewlineMaxChars = this.autoNewlineMaxChars;
@@ -3558,6 +3560,10 @@ public final class MidiFixer {
             insertAutoNewlines(events, trackName, textChannelIsChords, division, options, tr);
         }
 
+        if (options.stripLeadingLineSpaces) {
+            stripLeadingSpacesAtLineStarts(events, trackName, textChannelIsChords, tr);
+        }
+
         if (options.accentsToApostrophe || options.uppercaseOutput) {
             for (int idx = 0; idx < events.size(); idx++) {
                 TrackEvent ev = events.get(idx);
@@ -4163,6 +4169,7 @@ public final class MidiFixer {
                 if ((ev.metaType == META_LYRIC || ev.metaType == META_TEXT) && ev.hasNonEmptyMetaPayload) {
                     byte[] nonTargetPayload = extractMetaPayload(ev);
                     if (nonTargetPayload != null && nonTargetPayload.length > 0
+                            && !isSoftKaraokeMetadata(ev.metaType, nonTargetPayload)
                             && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
                         // Do not match a line split across or prefixed by a disabled Lyric/Text event.
                         lineBuf.reset();
@@ -4179,7 +4186,8 @@ public final class MidiFixer {
             if (ev.payload == null || ev.payload.length == 0) {
                 continue;
             }
-            if (isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+            if (isSoftKaraokeMetadata(ev.metaType, ev.payload)
+                    || isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
                 continue;
             }
 
@@ -4255,6 +4263,64 @@ public final class MidiFixer {
                 tr.lyricFixes++;
             } else {
                 tr.textFixes++;
+            }
+        }
+    }
+
+    private static void stripLeadingSpacesAtLineStarts(List<TrackEvent> events, String trackName,
+                                                       boolean textChannelIsChords, TrackResult tr) {
+        boolean atLineStart = true;
+        for (int i = 0; i < events.size(); i++) {
+            TrackEvent ev = events.get(i);
+            if (ev.removed) {
+                continue;
+            }
+            if (!ev.isTargetMeta) {
+                continue;
+            }
+            if (ev.payload == null || ev.payload.length == 0) {
+                continue;
+            }
+            if (isSoftKaraokeMetadata(ev.metaType, ev.payload)
+                    || isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+                continue;
+            }
+
+            ByteArrayOutputStream kept = null;
+            int removedSpaces = 0;
+            for (int k = 0; k < ev.payload.length; k++) {
+                byte b = ev.payload[k];
+                if (atLineStart && b == ' ') {
+                    if (kept == null) {
+                        kept = new ByteArrayOutputStream(ev.payload.length);
+                        if (k > 0) {
+                            kept.write(ev.payload, 0, k);
+                        }
+                    }
+                    removedSpaces++;
+                    continue;
+                }
+                if (kept != null) {
+                    kept.write(b);
+                }
+                if (isNewline(b)) {
+                    atLineStart = true;
+                } else if (b != 0x00) {
+                    atLineStart = false;
+                }
+            }
+            if (removedSpaces > 0) {
+                byte[] nextPayload = kept.toByteArray();
+                if (nextPayload.length == 0) {
+                    ev.removed = true;
+                } else {
+                    ev.payload = nextPayload;
+                }
+                if (ev.metaType == META_LYRIC) {
+                    tr.lyricFixes += removedSpaces;
+                } else {
+                    tr.textFixes += removedSpaces;
+                }
             }
         }
     }
