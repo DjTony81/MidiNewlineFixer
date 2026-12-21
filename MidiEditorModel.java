@@ -775,11 +775,17 @@ public final class MidiEditorModel {
         if (raw.startsWith("%")) {
             return raw.substring(1).trim();
         }
+        if (raw.startsWith("[") && raw.endsWith("]") && raw.length() >= 3) {
+            return raw.substring(1, raw.length() - 1).trim();
+        }
         return raw;
     }
 
     public static void setChordEventData(MidiEventItem ev, String chordText, ChordFormat format) {
         String clean = (chordText == null) ? "" : chordText.trim();
+        if (clean.startsWith("[") && clean.endsWith("]") && clean.length() >= 3) {
+            clean = clean.substring(1, clean.length() - 1).trim();
+        }
         if (format == ChordFormat.WORDBOX_SYSEX) {
             byte[] tb = clean.getBytes(MIDI_CHARSET);
             byte[] pay = new byte[5 + tb.length + 1];
@@ -801,11 +807,16 @@ public final class MidiEditorModel {
         } else if (format == ChordFormat.LYRIC_META) {
             ev.status = 0xFF;
             ev.metaType = 0x05;
-            ev.payload = clean.getBytes(MIDI_CHARSET);
+            String encoded = clean.isEmpty() ? "" : ("[" + clean + "]");
+            ev.payload = encoded.getBytes(MIDI_CHARSET);
         } else {
             ev.status = 0xFF;
             ev.metaType = 0x01;
-            ev.payload = clean.getBytes(MIDI_CHARSET);
+            byte[] rawBytes = clean.getBytes(MIDI_CHARSET);
+            if (!clean.isEmpty() && !MidiFixer.isChordEvent(null, 0x01, rawBytes, false)) {
+                rawBytes = ("[" + clean + "]").getBytes(MIDI_CHARSET);
+            }
+            ev.payload = rawBytes;
         }
     }
 
