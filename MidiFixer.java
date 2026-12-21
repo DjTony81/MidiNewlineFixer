@@ -4276,21 +4276,6 @@ public final class MidiFixer {
                 continue;
             }
             if (!ev.isTargetMeta) {
-                if ((ev.metaType == META_LYRIC || ev.metaType == META_TEXT) && ev.hasNonEmptyMetaPayload) {
-                    byte[] nonTargetPayload = extractMetaPayload(ev);
-                    if (nonTargetPayload != null && nonTargetPayload.length > 0
-                            && !isSoftKaraokeMetadata(ev.metaType, nonTargetPayload)
-                            && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
-                        for (int k = 0; k < nonTargetPayload.length; k++) {
-                            byte b = nonTargetPayload[k];
-                            if (isNewline(b)) {
-                                atLineStart = true;
-                            } else if (b != ' ' && b != 0x00) {
-                                atLineStart = false;
-                            }
-                        }
-                    }
-                }
                 continue;
             }
             if (ev.payload == null || ev.payload.length == 0) {
