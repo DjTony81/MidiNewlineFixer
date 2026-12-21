@@ -444,11 +444,21 @@ public final class MidiEditorModel {
             return;
         }
         int targetTrack = findPrimaryTrackForChannel(channel);
-        setOrInsertProgramChange(targetTrack, channel, clamp7(program));
-        setOrInsertInitialCC(targetTrack, channel, 7, clamp7(volume));
-        setOrInsertInitialCC(targetTrack, channel, 10, clamp7(pan));
-        setOrInsertInitialCC(targetTrack, channel, 91, clamp7(reverb));
-        setOrInsertInitialCC(targetTrack, channel, 93, clamp7(chorus));
+        if (program >= 0) {
+            setOrInsertProgramChange(targetTrack, channel, clamp7(program));
+        }
+        if (volume >= 0) {
+            setOrInsertInitialCC(targetTrack, channel, 7, clamp7(volume));
+        }
+        if (pan >= 0) {
+            setOrInsertInitialCC(targetTrack, channel, 10, clamp7(pan));
+        }
+        if (reverb >= 0) {
+            setOrInsertInitialCC(targetTrack, channel, 91, clamp7(reverb));
+        }
+        if (chorus >= 0) {
+            setOrInsertInitialCC(targetTrack, channel, 93, clamp7(chorus));
+        }
 
         if (transposeDelta != 0 && channel != 9) {
             for (int t = 0; t < tracks.size(); t++) {

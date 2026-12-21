@@ -1187,11 +1187,11 @@ public final class GenericMidiEditorDialog extends JDialog {
                 restartPlaybackIfPlaying();
                 return;
             }
-            int prog = cs.program;
-            int vol = cs.volume;
-            int pan = cs.pan;
-            int rev = cs.reverb;
-            int cho = cs.chorus;
+            int prog = -1;
+            int vol = -1;
+            int pan = -1;
+            int rev = -1;
+            int cho = -1;
             int tr = 0;
             try {
                 if (c == 3 && val != null) {
