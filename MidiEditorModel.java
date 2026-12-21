@@ -1360,7 +1360,7 @@ public final class MidiEditorModel {
     }
 
     public static long clampTick(long t) {
-        return Math.max(0L, Math.min(MAX_TICK, t));
+        return Math.max(0L, t);
     }
 
     private static long[] readVlq(byte[] data, int pos, int end) {

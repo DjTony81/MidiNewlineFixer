@@ -2502,6 +2502,39 @@ public class MidiFixerTest {
                 "RIFF-MIDI header preserved on output");
         assertTrue(MidiFixer.fixBytes(rmiOut, new MidiFixer.Options()).validMidi, "RIFF-MIDI output valid in MidiFixer");
 
+        // 8. Regression checks: partial mixer edit, ancillary chunk before MTrk, late ticks > 28-bit, Lyric/ambiguous Text chords
+        MidiEditorModel partial = MidiEditorModel.parse(smf);
+        partial.applyChannelSettings(0, -1, -1, -1, -1, -1, 1); // transpose only: must not add Reverb/Chorus
+        assertTrue(!partial.analyzeChannels().get(0).hasReverb, "transpose-only does not insert Reverb CC");
+        assertTrue(!partial.analyzeChannels().get(0).hasChorus, "transpose-only does not insert Chorus CC");
+
+        partial.addChordEvent(0, 120L, "A", MidiEditorModel.ChordFormat.TEXT_META);
+        partial.addChordEvent(0, 240L, "Am", MidiEditorModel.ChordFormat.LYRIC_META);
+        MidiEditorModel partialReparsed = MidiEditorModel.parse(partial.toFileBytes());
+        assertEquals(4, partialReparsed.getChordEvents().size(), "ambiguous Text ('A') and Lyric ('Am') chords survive save");
+
+        // Ancillary non-MTrk chunk preceding MTrk must not hide the MTrk
+        ByteArrayOutputStream anc = new ByteArrayOutputStream();
+        anc.write(smf, 0, 14); // MThd
+        anc.write(new byte[]{'X', 'F', 'I', 'H', 0, 0, 0, 4, 1, 2, 3, 4}); // ancillary chunk
+        anc.write(smf, 14, smf.length - 14); // MTrk
+        MidiEditorModel ancModel = MidiEditorModel.parse(anc.toByteArray());
+        assertEquals(1, ancModel.getTrackCount(), "MTrk after ancillary chunk parsed");
+        assertTrue(ancModel.analyzeChannels().get(0).active, "channel events in MTrk after ancillary chunk preserved");
+        MidiEditorModel ancReparsed = MidiEditorModel.parse(ancModel.toFileBytes());
+        assertEquals(1, ancReparsed.getTrackCount(), "ancillary + MTrk survives round-trip");
+
+        // Late ticks exceeding 28-bit absolute value must not collapse onto one tick
+        MidiEditorModel late = MidiEditorModel.parse(smf);
+        MidiEditorModel.MidiEventItem e1 = new MidiEditorModel.MidiEventItem();
+        e1.trackIndex = 0; e1.tick = 0x0FFFFFF0L; e1.status = 0x90; e1.data1 = 60; e1.data2 = 80;
+        late.addEvent(e1);
+        MidiEditorModel.MidiEventItem e2 = new MidiEditorModel.MidiEventItem();
+        e2.trackIndex = 0; e2.tick = 0x10000100L; e2.status = 0x80; e2.data1 = 60; e2.data2 = 0;
+        late.addEvent(e2);
+        MidiEditorModel lateReparsed = MidiEditorModel.parse(late.toFileBytes());
+        assertTrue(lateReparsed.getMaxTick() == 0x10000100L, "late absolute tick past 28-bit preserved without collapse");
+
         passed++;
         System.out.println("PASS: testGenericMidiEditorModel");
     }
