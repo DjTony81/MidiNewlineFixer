@@ -2262,6 +2262,53 @@ public class MidiFixerTest {
         assertTrue(resExplicit.validMidi && resExplicit.modified(), "explicit TEXT input still fixes single FF 01");
         assertTrue(!resExplicit.unsyncedSingleText, "explicit TEXT input does not flag unsyncedSingleText");
 
+        // 5. Explicit OutputLyricFormat (e.g. TUNE1000 / WORDBOX) with AUTO input still ignores single unsynced Text
+        MidiFixer.Options optOutTune = new MidiFixer.Options();
+        optOutTune.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.Result resOutTune = MidiFixer.fixBytes(singleTextFmt0, optOutTune);
+        assertTrue(resOutTune.validMidi && !resOutTune.modified(), "single unsynced text ignored even with explicit output format");
+        assertTrue(resOutTune.unsyncedSingleText, "unsyncedSingleText set with explicit output format");
+
+        // 6. Single unsynced WORDBOX line at tick 0 (e.g. publisher credit with static CC 31 at tick 0, MENTREAS.MID pattern)
+        byte[] singleWbUnsynced = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "(C) ED. MILANO PUBLISHING SRL"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 29}),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbAuto = MidiFixer.fixBytes(singleWbUnsynced, optAuto);
+        assertTrue(resWbAuto.validMidi && !resWbAuto.modified(), "single unsynced WORDBOX line ignored in KEEP mode");
+        assertTrue(resWbAuto.unsyncedSingleText, "unsyncedSingleText set for single unsynced WORDBOX");
+        MidiFixer.Result resWbOut = MidiFixer.fixBytes(singleWbUnsynced, optOutTune);
+        assertTrue(resWbOut.validMidi && !resWbOut.modified(), "single unsynced WORDBOX line ignored with explicit output format");
+        assertTrue(resWbOut.unsyncedSingleText, "unsyncedSingleText set for single unsynced WORDBOX with explicit output");
+
+        // 7. Single WORDBOX line WITH synced CC 31 syllables at tick > 0 must NOT be ignored
+        byte[] singleWbSynced = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Can ta re"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(240, new byte[]{(byte) 0xB0, 0x1F, 9}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbSynced = MidiFixer.fixBytes(singleWbSynced, optOutTune);
+        assertTrue(resWbSynced.validMidi && resWbSynced.modified(), "synced WORDBOX line with CC 31 at tick > 0 is processed");
+        assertTrue(!resWbSynced.unsyncedSingleText, "synced WORDBOX line not flagged unsyncedSingleText");
+
+        // 8. Single unsynced 1-line FF 05 Lyric at tick 0 (notes start later) -> ignored
+        byte[] singleLyricUnsynced = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "(C) ED. MILANO PUBLISHING SRL".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resLyricUnsynced = MidiFixer.fixBytes(singleLyricUnsynced, optOutTune);
+        assertTrue(resLyricUnsynced.validMidi && !resLyricUnsynced.modified(), "single unsynced Lyric at tick 0 ignored");
+        assertTrue(resLyricUnsynced.unsyncedSingleText, "unsyncedSingleText set for single unsynced Lyric");
+
         passed++;
         System.out.println("PASS: testSingleUnsyncedTextEventIgnored");
     }

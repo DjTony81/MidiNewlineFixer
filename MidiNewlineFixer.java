@@ -980,7 +980,7 @@ public class MidiNewlineFixer extends JFrame {
                                                 + (res.riffMidi ? " [RIFF-MIDI]" : "")));
                             } else if (res.unsyncedSingleText) {
                                 publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
-                                        "Solo 1 evento Text non sincronizzato (ignorato)"
+                                        "Solo 1 riga di testo non sincronizzata (ignorato)"
                                                 + (res.riffMidi ? " [RIFF-MIDI]" : "")));
                             } else {
                                 publish(new RowResult(modelRow, entry, displayPath, "OK", 0,
