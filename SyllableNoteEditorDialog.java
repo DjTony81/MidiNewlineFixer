@@ -1443,6 +1443,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             wbOpts.stripAllRightsReserved = false;
             wbOpts.stripLeadingNewlines = false;
             wbOpts.stripLeadingLineSpaces = false;
+            wbOpts.ignoreSingleUnsyncedLine = false;
             MidiFixer.Result wbRes = MidiFixer.fixBytes(withLyrics, wbOpts);
             return (wbRes.validMidi && wbRes.outputBytes != null) ? wbRes.outputBytes : withLyrics;
         }

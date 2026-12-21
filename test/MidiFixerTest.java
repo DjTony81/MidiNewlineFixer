@@ -2255,12 +2255,95 @@ public class MidiFixerTest {
         assertTrue(!resSynced.unsyncedSingleText, "2+ FF 01 events not unsyncedSingleText");
         assertEquals(1, resSynced.textFixes, "2+ FF 01 event CRLF fixed");
 
-        // 4. Explicit InputLyricSource.TEXT still processes single FF 01 event when user requests it
+        // 4. Explicit InputLyricSource (regardless of karaoke format) still ignores single unsynced text
         MidiFixer.Options optExplicitText = new MidiFixer.Options();
         optExplicitText.inputSource = MidiFixer.InputLyricSource.TEXT;
         MidiFixer.Result resExplicit = MidiFixer.fixBytes(singleTextFmt0, optExplicitText);
-        assertTrue(resExplicit.validMidi && resExplicit.modified(), "explicit TEXT input still fixes single FF 01");
-        assertTrue(!resExplicit.unsyncedSingleText, "explicit TEXT input does not flag unsyncedSingleText");
+        assertTrue(resExplicit.validMidi && !resExplicit.modified(), "explicit TEXT input also ignores single unsynced FF 01");
+        assertTrue(resExplicit.unsyncedSingleText, "explicit TEXT input flags unsyncedSingleText");
+
+        // 5. Explicit OutputLyricFormat (e.g. TUNE1000 / WORDBOX) with AUTO input still ignores single unsynced Text
+        MidiFixer.Options optOutTune = new MidiFixer.Options();
+        optOutTune.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.Result resOutTune = MidiFixer.fixBytes(singleTextFmt0, optOutTune);
+        assertTrue(resOutTune.validMidi && !resOutTune.modified(), "single unsynced text ignored even with explicit output format");
+        assertTrue(resOutTune.unsyncedSingleText, "unsyncedSingleText set with explicit output format");
+
+        // 6. Single unsynced WORDBOX line at tick 0 (e.g. publisher credit with static CC 31 at tick 0, MENTREAS.MID pattern)
+        byte[] singleWbUnsynced = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "(C) ED. MILANO PUBLISHING SRL"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 29}),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbAuto = MidiFixer.fixBytes(singleWbUnsynced, optAuto);
+        assertTrue(resWbAuto.validMidi && !resWbAuto.modified(), "single unsynced WORDBOX line ignored in KEEP mode");
+        assertTrue(resWbAuto.unsyncedSingleText, "unsyncedSingleText set for single unsynced WORDBOX");
+        MidiFixer.Result resWbOut = MidiFixer.fixBytes(singleWbUnsynced, optOutTune);
+        assertTrue(resWbOut.validMidi && !resWbOut.modified(), "single unsynced WORDBOX line ignored with explicit output format");
+        assertTrue(resWbOut.unsyncedSingleText, "unsyncedSingleText set for single unsynced WORDBOX with explicit output");
+
+        // 7. Single WORDBOX line WITH synced CC 31 syllables at tick > 0 must NOT be ignored
+        byte[] singleWbSynced = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Can ta re"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(240, new byte[]{(byte) 0xB0, 0x1F, 9}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbSynced = MidiFixer.fixBytes(singleWbSynced, optOutTune);
+        assertTrue(resWbSynced.validMidi && resWbSynced.modified(), "synced WORDBOX line with CC 31 at tick > 0 is processed");
+        assertTrue(!resWbSynced.unsyncedSingleText, "synced WORDBOX line not flagged unsyncedSingleText");
+
+        // 8. Single unsynced 1-line FF 05 Lyric at tick 0 (notes start later) -> ignored
+        byte[] singleLyricUnsynced = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "(C) ED. MILANO PUBLISHING SRL".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resLyricUnsynced = MidiFixer.fixBytes(singleLyricUnsynced, optOutTune);
+        assertTrue(resLyricUnsynced.validMidi && !resLyricUnsynced.modified(), "single unsynced Lyric at tick 0 ignored");
+        assertTrue(resLyricUnsynced.unsyncedSingleText, "unsyncedSingleText set for single unsynced Lyric");
+
+        // 9. Single WORDBOX syllable synced to a melody note at tick 0 -> NOT ignored
+        byte[] singleWbTick0Note = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Ciao"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(0, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbTick0Note = MidiFixer.fixBytes(singleWbTick0Note, optOutTune);
+        assertTrue(resWbTick0Note.validMidi && resWbTick0Note.modified(), "1-syllable WORDBOX synced to note at tick 0 is processed");
+        assertTrue(!resWbTick0Note.unsyncedSingleText, "1-syllable WORDBOX at tick 0 with note not flagged unsyncedSingleText");
+
+        // 10. Single Solton Lyric line at tick 0 WITH timed CC 31 highlights -> NOT ignored
+        byte[] singleSoltonTimed = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "<Ciao mondo".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 5}),
+                rawEvent(240, new byte[]{(byte) 0xB0, 0x1F, 10}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resSoltonTimed = MidiFixer.fixBytes(singleSoltonTimed, optOutTune);
+        assertTrue(resSoltonTimed.validMidi && resSoltonTimed.modified(), "Solton Lyric with timed CC 31 is processed");
+        assertTrue(!resSoltonTimed.unsyncedSingleText, "Solton Lyric with timed CC 31 not flagged unsyncedSingleText");
+
+        // 11. Single Text lyric landing on a melody note at tick > 0 -> NOT ignored
+        byte[] singleTextOnNote = buildSmf(buildTrack(
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x01, "Ciao".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resTextOnNote = MidiFixer.fixBytes(singleTextOnNote, optOutTune);
+        assertTrue(resTextOnNote.validMidi && resTextOnNote.modified(), "single Text on melody note at tick > 0 is processed");
+        assertTrue(!resTextOnNote.unsyncedSingleText, "single Text on melody note not flagged unsyncedSingleText");
 
         passed++;
         System.out.println("PASS: testSingleUnsyncedTextEventIgnored");
