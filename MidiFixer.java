@@ -4163,6 +4163,7 @@ public final class MidiFixer {
                 if ((ev.metaType == META_LYRIC || ev.metaType == META_TEXT) && ev.hasNonEmptyMetaPayload) {
                     byte[] nonTargetPayload = extractMetaPayload(ev);
                     if (nonTargetPayload != null && nonTargetPayload.length > 0
+                            && !isSoftKaraokeMetadata(ev.metaType, nonTargetPayload)
                             && !isChordEvent(trackName, ev.metaType, nonTargetPayload, textChannelIsChords)) {
                         // Do not match a line split across or prefixed by a disabled Lyric/Text event.
                         lineBuf.reset();
@@ -4179,7 +4180,8 @@ public final class MidiFixer {
             if (ev.payload == null || ev.payload.length == 0) {
                 continue;
             }
-            if (isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
+            if (isSoftKaraokeMetadata(ev.metaType, ev.payload)
+                    || isChordEvent(trackName, ev.metaType, ev.payload, textChannelIsChords)) {
                 continue;
             }
 
