@@ -275,8 +275,30 @@ public class MidiNewlineFixer extends JFrame {
         }
     }
 
+    private static List<java.awt.Image> loadAppIcons() {
+        int[] sizes = new int[]{16, 32, 48, 64, 128, 256};
+        List<java.awt.Image> icons = new ArrayList<java.awt.Image>(sizes.length);
+        for (int size : sizes) {
+            java.net.URL url = MidiNewlineFixer.class.getResource("/assets/icon-" + size + ".png");
+            if (url != null) {
+                try {
+                    java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(url);
+                    if (img != null) {
+                        icons.add(img);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return icons;
+    }
+
     public MidiNewlineFixer() {
         super(APP_TITLE + " - Fix doppi a capo MIDI/KAR/RMI");
+        List<java.awt.Image> appIcons = loadAppIcons();
+        if (!appIcons.isEmpty()) {
+            setIconImages(appIcons);
+        }
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
