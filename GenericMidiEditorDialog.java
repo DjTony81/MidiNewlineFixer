@@ -42,6 +42,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -781,15 +782,36 @@ public final class GenericMidiEditorDialog extends JDialog {
         JSpinner spMetaType = new JSpinner(new SpinnerNumberModel(
                 existing != null && existing.status == 0xFF ? existing.metaType : 0x01, 0, 127, 1));
         JTextField txtPayload = new JTextField(26);
+        String initialTextPayloadDisplay = null;
 
         if (existing != null) {
             if (existing.status == 0xFF) {
                 switch (existing.metaType) {
-                    case 0x05: cmbType.setSelectedIndex(7); txtPayload.setText(new String(existing.payload, MidiEditorModel.MIDI_CHARSET)); break;
-                    case 0x01: cmbType.setSelectedIndex(8); txtPayload.setText(new String(existing.payload, MidiEditorModel.MIDI_CHARSET)); break;
-                    case 0x03: cmbType.setSelectedIndex(9); txtPayload.setText(new String(existing.payload, MidiEditorModel.MIDI_CHARSET)); break;
-                    case 0x02: cmbType.setSelectedIndex(10); txtPayload.setText(new String(existing.payload, MidiEditorModel.MIDI_CHARSET)); break;
-                    case 0x06: cmbType.setSelectedIndex(11); txtPayload.setText(new String(existing.payload, MidiEditorModel.MIDI_CHARSET)); break;
+                    case 0x05:
+                        cmbType.setSelectedIndex(7);
+                        initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
+                        txtPayload.setText(initialTextPayloadDisplay);
+                        break;
+                    case 0x01:
+                        cmbType.setSelectedIndex(8);
+                        initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
+                        txtPayload.setText(initialTextPayloadDisplay);
+                        break;
+                    case 0x03:
+                        cmbType.setSelectedIndex(9);
+                        initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
+                        txtPayload.setText(initialTextPayloadDisplay);
+                        break;
+                    case 0x02:
+                        cmbType.setSelectedIndex(10);
+                        initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
+                        txtPayload.setText(initialTextPayloadDisplay);
+                        break;
+                    case 0x06:
+                        cmbType.setSelectedIndex(11);
+                        initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
+                        txtPayload.setText(initialTextPayloadDisplay);
+                        break;
                     case 0x51: cmbType.setSelectedIndex(12); txtPayload.setText(String.format(Locale.US, "%.2f", existing.getTempoBpm())); break;
                     default: cmbType.setSelectedIndex(13); txtPayload.setText(MidiEditorModel.bytesToHex(existing.payload, 0)); break;
                 }
@@ -871,49 +893,69 @@ public final class GenericMidiEditorDialog extends JDialog {
             int d1 = MidiEditorModel.clamp7(((Number) spData1.getValue()).intValue());
             int d2 = MidiEditorModel.clamp7(((Number) spData2.getValue()).intValue());
 
-            MidiEditorModel.MidiEventItem ev = (existing != null) ? existing : new MidiEditorModel.MidiEventItem();
-            ev.tick = tk;
+            MidiEditorModel.MidiEventItem staged = new MidiEditorModel.MidiEventItem();
+            staged.tick = tk;
             if (idx <= 6) {
                 int[] baseStatus = {0x90, 0x80, 0xB0, 0xC0, 0xE0, 0xD0, 0xA0};
-                ev.status = baseStatus[idx] | ch;
-                ev.metaType = 0;
-                ev.data1 = d1;
-                ev.data2 = d2;
-                ev.payload = null;
+                staged.status = baseStatus[idx] | ch;
+                staged.metaType = 0;
+                staged.data1 = d1;
+                staged.data2 = d2;
+                staged.payload = null;
             } else if (idx <= 11) {
                 int[] metaTypes = {0x05, 0x01, 0x03, 0x02, 0x06};
-                ev.status = 0xFF;
-                ev.metaType = metaTypes[idx - 7];
-                ev.payload = txtPayload.getText().getBytes(MidiEditorModel.MIDI_CHARSET);
+                staged.status = 0xFF;
+                staged.metaType = metaTypes[idx - 7];
+                if (existing != null && existing.status == 0xFF && existing.payload != null
+                        && initialTextPayloadDisplay != null
+                        && initialTextPayloadDisplay.equals(txtPayload.getText())) {
+                    staged.payload = Arrays.copyOf(existing.payload, existing.payload.length);
+                } else {
+                    staged.payload = unescapeCrLfFromField(txtPayload.getText()).getBytes(MidiEditorModel.MIDI_CHARSET);
+                }
             } else if (idx == 12) {
                 double bpm = Double.parseDouble(txtPayload.getText().trim().replace(',', '.'));
-                ev.setTempoBpm(bpm);
+                if (Double.isNaN(bpm) || Double.isInfinite(bpm) || bpm <= 0.0) {
+                    throw new IllegalArgumentException("BPM deve essere un numero positivo.");
+                }
+                staged.setTempoBpm(bpm);
             } else if (idx == 13) {
                 int mt = ((Number) spMetaType.getValue()).intValue() & 0x7F;
                 if (mt == 0x2F) {
                     throw new IllegalArgumentException("End of Track (0x2F) viene gestito automaticamente.");
                 }
-                ev.status = 0xFF;
-                ev.metaType = mt;
-                ev.payload = MidiEditorModel.parseHexBytes(txtPayload.getText());
+                staged.status = 0xFF;
+                staged.metaType = mt;
+                staged.payload = MidiEditorModel.parseHexBytes(txtPayload.getText());
             } else {
                 byte[] pay = MidiEditorModel.parseHexBytes(txtPayload.getText());
-                if (pay.length == 0 || (pay[pay.length - 1] & 0xFF) != 0xF7) {
+                boolean wasSysEx = (existing != null && (existing.status == 0xF0 || existing.status == 0xF7));
+                int sysexStatus = wasSysEx ? existing.status : 0xF0;
+                boolean shouldAutoTerminate = !wasSysEx
+                        || (existing.status == 0xF0 && existing.payload != null && existing.payload.length > 0
+                                && (existing.payload[existing.payload.length - 1] & 0xFF) == 0xF7);
+                if (shouldAutoTerminate && (pay.length == 0 || (pay[pay.length - 1] & 0xFF) != 0xF7)) {
                     byte[] withEnd = new byte[pay.length + 1];
                     System.arraycopy(pay, 0, withEnd, 0, pay.length);
                     withEnd[pay.length] = (byte) 0xF7;
                     pay = withEnd;
                 }
-                ev.status = 0xF0;
-                ev.metaType = 0;
-                ev.payload = pay;
+                staged.status = sysexStatus;
+                staged.metaType = 0;
+                staged.payload = pay;
             }
 
             if (existing == null) {
-                ev.trackIndex = trk;
-                model.addEvent(ev);
+                staged.trackIndex = trk;
+                model.addEvent(staged);
                 markDirty("Aggiunto nuovo evento MIDI.");
             } else {
+                existing.tick = staged.tick;
+                existing.status = staged.status;
+                existing.metaType = staged.metaType;
+                existing.data1 = staged.data1;
+                existing.data2 = staged.data2;
+                existing.payload = staged.payload;
                 model.moveEventToTrack(existing, trk);
                 markDirty("Evento MIDI aggiornato.");
             }
@@ -923,6 +965,49 @@ public final class GenericMidiEditorDialog extends JDialog {
             JOptionPane.showMessageDialog(this, "Valore non valido: " + ex.getMessage(),
                     "Errore evento MIDI", JOptionPane.ERROR_MESSAGE);
         }
+    }
+
+    private static String escapeCrLfForField(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return "";
+        }
+        String s = new String(payload, MidiEditorModel.MIDI_CHARSET);
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\r') {
+                sb.append("\\r");
+            } else if (c == '\n') {
+                sb.append("\\n");
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String unescapeCrLfFromField(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\' && i + 1 < text.length()) {
+                char next = text.charAt(i + 1);
+                if (next == 'r') {
+                    sb.append('\r');
+                    i++;
+                    continue;
+                } else if (next == 'n') {
+                    sb.append('\n');
+                    i++;
+                    continue;
+                }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     // ==================== Playback ====================
