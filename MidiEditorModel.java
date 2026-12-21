@@ -1205,9 +1205,12 @@ public final class MidiEditorModel {
         long prevTick = 0L;
         for (int i = 0; i < sorted.size(); i++) {
             MidiEventItem ev = sorted.get(i);
-            long tk = clampTick(ev.tick);
+            long tk = Math.max(0L, ev.tick);
             long delta = Math.max(0L, tk - prevTick);
-            prevTick = tk;
+            if (delta > 0x0FFFFFFFL) {
+                delta = 0x0FFFFFFFL;
+            }
+            prevTick += delta;
             writeVlq(out, delta);
             if (ev.status == 0xFF) {
                 byte[] pay = (ev.payload == null) ? new byte[0] : ev.payload;
@@ -1229,8 +1232,9 @@ public final class MidiEditorModel {
                 }
             }
         }
-        long eotTick = Math.max(prevTick, clampTick(td.endOfTrackTick));
-        writeVlq(out, Math.max(0L, eotTick - prevTick));
+        long eotTick = Math.max(prevTick, Math.max(0L, td.endOfTrackTick));
+        long eotDelta = Math.min(0x0FFFFFFFL, Math.max(0L, eotTick - prevTick));
+        writeVlq(out, eotDelta);
         out.write(0xFF);
         out.write(0x2F);
         out.write(0x00);
