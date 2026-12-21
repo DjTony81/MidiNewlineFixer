@@ -598,6 +598,7 @@ public final class MidiFixer {
             int totalRawTextEvents = 0;
             int totalNonMetaTextEvents = 0;
             long singleLyricTick = -1L;
+            long singleRawTextTick = -1L;
             for (int i = 0; i < mtrkRanges.size(); i++) {
                 TrackSourceInfo ti = detectTrackSources(data, mtrkRanges.get(i)[0], mtrkRanges.get(i)[1]);
                 anyValidWb |= ti.hasValidWordBox;
@@ -614,13 +615,19 @@ public final class MidiFixer {
                 if (ti.lyricEventCount == 1 && singleLyricTick < 0) {
                     singleLyricTick = ti.firstLyricTick;
                 }
+                if (ti.rawTextEventCount == 1 && singleRawTextTick < 0) {
+                    singleRawTextTick = ti.firstRawTextTick;
+                }
             }
-            boolean singleUnsyncedText = !anyValidWb && !anyLyric && totalRawTextEvents == 1;
+            boolean singleUnsyncedText = !anyValidWb && !anyLyric && totalRawTextEvents == 1
+                    && !(singleRawTextTick > 0L && hasNoteOnAtTick(data, mtrkRanges, singleRawTextTick));
             boolean singleUnsyncedWb = totalValidWbLines == 1
                     && !anyWbCc31AfterTick0 && totalWbCc31Highlights <= 1
+                    && !(totalWbCc31Highlights > 0 && anyNoteAtTick0)
                     && !anyLyric && totalNonMetaTextEvents == 0;
             boolean singleUnsyncedLyric = !anyValidWb && totalLyricEvents == 1
                     && !anyLyricMultiLine && totalNonMetaTextEvents == 0
+                    && !anyWbCc31AfterTick0 && totalWbCc31Highlights == 0
                     && singleLyricTick == 0L && anyNoteOn && !anyNoteAtTick0;
             if (singleUnsyncedText || singleUnsyncedWb || singleUnsyncedLyric) {
                 return new Result(true, fromRiff, 0, 0, 0, 0, null, null, false, false, true);
@@ -768,6 +775,7 @@ public final class MidiFixer {
         boolean hasSolton;
         int rawTextEventCount;
         int nonMetaTextEventCount;
+        long firstRawTextTick = -1L;
         int validWordBoxLineCount;
         int wordBoxCc31HighlightCount;
         boolean hasWordBoxCc31AfterTick0;
@@ -872,6 +880,72 @@ public final class MidiFixer {
         return false;
     }
 
+    private static boolean hasNoteOnAtTick(byte[] data, List<int[]> mtrkRanges, long targetTick) {
+        for (int i = 0; i < mtrkRanges.size(); i++) {
+            int pos = mtrkRanges.get(i)[0];
+            int end = mtrkRanges.get(i)[1];
+            int runningStatus = 0;
+            long absTick = 0L;
+            while (pos < end) {
+                VlqResult delta = readVlq(data, pos, end);
+                if (!delta.ok) {
+                    break;
+                }
+                absTick += delta.value;
+                if (absTick > targetTick) {
+                    break;
+                }
+                pos = delta.nextPos;
+                if (pos >= end) {
+                    break;
+                }
+                int b = data[pos] & 0xFF;
+                if (b == 0xFF) {
+                    if (pos + 2 >= end) {
+                        break;
+                    }
+                    VlqResult lenRes = readVlq(data, pos + 2, end);
+                    if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                        break;
+                    }
+                    pos = lenRes.nextPos + (int) lenRes.value;
+                } else if (b == 0xF0 || b == 0xF7) {
+                    runningStatus = 0;
+                    VlqResult lenRes = readVlq(data, pos + 1, end);
+                    if (!lenRes.ok || lenRes.value < 0 || lenRes.nextPos + lenRes.value > end) {
+                        break;
+                    }
+                    pos = lenRes.nextPos + (int) lenRes.value;
+                } else if (b >= 0x80 && b <= 0xEF) {
+                    runningStatus = b;
+                    int dataBytes = (b >= 0xC0 && b <= 0xDF) ? 1 : 2;
+                    if (pos + 1 + dataBytes > end) {
+                        break;
+                    }
+                    if (absTick == targetTick && (b & 0xF0) == 0x90 && (data[pos + 2] & 0xFF) > 0) {
+                        return true;
+                    }
+                    pos += 1 + dataBytes;
+                } else if (b < 0x80) {
+                    if (runningStatus < 0x80 || runningStatus > 0xEF) {
+                        break;
+                    }
+                    int dataBytes = (runningStatus >= 0xC0 && runningStatus <= 0xDF) ? 1 : 2;
+                    if (pos + dataBytes > end) {
+                        break;
+                    }
+                    if (absTick == targetTick && (runningStatus & 0xF0) == 0x90 && (data[pos + 1] & 0xFF) > 0) {
+                        return true;
+                    }
+                    pos += dataBytes;
+                } else {
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean hasMultipleTextLines(byte[] payload) {
         if (payload == null || payload.length == 0) {
             return false;
@@ -957,6 +1031,9 @@ public final class MidiFixer {
                     }
                 } else if (metaType == META_TEXT) {
                     info.rawTextEventCount++;
+                    if (info.firstRawTextTick < 0L) {
+                        info.firstRawTextTick = absTick;
+                    }
                     byte[] pay = Arrays.copyOfRange(data, payloadStart, nextPos);
                     if (!isSoftKaraokeMetadata(metaType, pay) && !isChordEvent(trackName, metaType, pay, false)) {
                         textPayloads.add(pay);

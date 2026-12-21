@@ -2309,6 +2309,42 @@ public class MidiFixerTest {
         assertTrue(resLyricUnsynced.validMidi && !resLyricUnsynced.modified(), "single unsynced Lyric at tick 0 ignored");
         assertTrue(resLyricUnsynced.unsyncedSingleText, "unsyncedSingleText set for single unsynced Lyric");
 
+        // 9. Single WORDBOX syllable synced to a melody note at tick 0 -> NOT ignored
+        byte[] singleWbTick0Note = buildSmf(buildTrack(
+                wordBoxSysEx(0, 0x04, "Ciao"),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 0x00}),
+                rawEvent(0, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 4}),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resWbTick0Note = MidiFixer.fixBytes(singleWbTick0Note, optOutTune);
+        assertTrue(resWbTick0Note.validMidi && resWbTick0Note.modified(), "1-syllable WORDBOX synced to note at tick 0 is processed");
+        assertTrue(!resWbTick0Note.unsyncedSingleText, "1-syllable WORDBOX at tick 0 with note not flagged unsyncedSingleText");
+
+        // 10. Single Solton Lyric line at tick 0 WITH timed CC 31 highlights -> NOT ignored
+        byte[] singleSoltonTimed = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "<Ciao mondo".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(0, new byte[]{(byte) 0xB0, 0x1F, 5}),
+                rawEvent(240, new byte[]{(byte) 0xB0, 0x1F, 10}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resSoltonTimed = MidiFixer.fixBytes(singleSoltonTimed, optOutTune);
+        assertTrue(resSoltonTimed.validMidi && resSoltonTimed.modified(), "Solton Lyric with timed CC 31 is processed");
+        assertTrue(!resSoltonTimed.unsyncedSingleText, "Solton Lyric with timed CC 31 not flagged unsyncedSingleText");
+
+        // 11. Single Text lyric landing on a melody note at tick > 0 -> NOT ignored
+        byte[] singleTextOnNote = buildSmf(buildTrack(
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),
+                metaEvent(0, 0x01, "Ciao".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+        MidiFixer.Result resTextOnNote = MidiFixer.fixBytes(singleTextOnNote, optOutTune);
+        assertTrue(resTextOnNote.validMidi && resTextOnNote.modified(), "single Text on melody note at tick > 0 is processed");
+        assertTrue(!resTextOnNote.unsyncedSingleText, "single Text on melody note not flagged unsyncedSingleText");
+
         passed++;
         System.out.println("PASS: testSingleUnsyncedTextEventIgnored");
     }
