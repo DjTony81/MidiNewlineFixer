@@ -599,6 +599,7 @@ public final class MidiFixer {
             int totalNonMetaTextEvents = 0;
             long singleLyricTick = -1L;
             long singleRawTextTick = -1L;
+            int singleRawTextTrackIdx = -1;
             for (int i = 0; i < mtrkRanges.size(); i++) {
                 TrackSourceInfo ti = detectTrackSources(data, mtrkRanges.get(i)[0], mtrkRanges.get(i)[1]);
                 anyValidWb |= ti.hasValidWordBox;
@@ -617,10 +618,12 @@ public final class MidiFixer {
                 }
                 if (ti.rawTextEventCount == 1 && singleRawTextTick < 0) {
                     singleRawTextTick = ti.firstRawTextTick;
+                    singleRawTextTrackIdx = i;
                 }
             }
+            int noteTrackFilter = (smfFormat == 2) ? singleRawTextTrackIdx : -1;
             boolean singleUnsyncedText = !anyValidWb && !anyLyric && totalRawTextEvents == 1
-                    && !(singleRawTextTick > 0L && hasNoteOnAtTick(data, mtrkRanges, singleRawTextTick));
+                    && !(singleRawTextTick > 0L && hasNoteOnAtTick(data, mtrkRanges, singleRawTextTick, noteTrackFilter));
             boolean singleUnsyncedWb = totalValidWbLines == 1
                     && !anyWbCc31AfterTick0 && totalWbCc31Highlights <= 1
                     && !(totalWbCc31Highlights > 0 && anyNoteAtTick0)
@@ -880,8 +883,11 @@ public final class MidiFixer {
         return false;
     }
 
-    private static boolean hasNoteOnAtTick(byte[] data, List<int[]> mtrkRanges, long targetTick) {
+    private static boolean hasNoteOnAtTick(byte[] data, List<int[]> mtrkRanges, long targetTick, int trackIdxFilter) {
         for (int i = 0; i < mtrkRanges.size(); i++) {
+            if (trackIdxFilter >= 0 && i != trackIdxFilter) {
+                continue;
+            }
             int pos = mtrkRanges.get(i)[0];
             int end = mtrkRanges.get(i)[1];
             int runningStatus = 0;
@@ -922,7 +928,7 @@ public final class MidiFixer {
                     if (pos + 1 + dataBytes > end) {
                         break;
                     }
-                    if (absTick == targetTick && (b & 0xF0) == 0x90 && (data[pos + 2] & 0xFF) > 0) {
+                    if (absTick == targetTick && (b & 0xF0) == 0x90 && (b & 0x0F) != 9 && (data[pos + 2] & 0xFF) > 0) {
                         return true;
                     }
                     pos += 1 + dataBytes;
@@ -934,7 +940,7 @@ public final class MidiFixer {
                     if (pos + dataBytes > end) {
                         break;
                     }
-                    if (absTick == targetTick && (runningStatus & 0xF0) == 0x90 && (data[pos + 1] & 0xFF) > 0) {
+                    if (absTick == targetTick && (runningStatus & 0xF0) == 0x90 && (runningStatus & 0x0F) != 9 && (data[pos + 1] & 0xFF) > 0) {
                         return true;
                     }
                     pos += dataBytes;
@@ -1074,7 +1080,7 @@ public final class MidiFixer {
                             info.hasWordBoxCc31AfterTick0 = true;
                         }
                     }
-                } else if ((b & 0xF0) == 0x90 && (data[pos + 2] & 0xFF) > 0) {
+                } else if ((b & 0xF0) == 0x90 && (b & 0x0F) != 9 && (data[pos + 2] & 0xFF) > 0) {
                     info.hasNoteOn = true;
                     if (absTick == 0L) {
                         info.hasNoteAtTick0 = true;
@@ -1097,7 +1103,7 @@ public final class MidiFixer {
                             info.hasWordBoxCc31AfterTick0 = true;
                         }
                     }
-                } else if ((runningStatus & 0xF0) == 0x90 && (data[pos + 1] & 0xFF) > 0) {
+                } else if ((runningStatus & 0xF0) == 0x90 && (runningStatus & 0x0F) != 9 && (data[pos + 1] & 0xFF) > 0) {
                     info.hasNoteOn = true;
                     if (absTick == 0L) {
                         info.hasNoteAtTick0 = true;
