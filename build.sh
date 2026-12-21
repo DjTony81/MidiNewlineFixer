@@ -5,6 +5,10 @@ cd "$(dirname "$0")"
 rm -rf build
 mkdir -p build/classes
 javac -encoding UTF-8 --release 8 -d build/classes *.java
+if [ -d assets ]; then
+    mkdir -p build/classes/assets
+    cp assets/icon-*.png build/classes/assets/ 2>/dev/null || true
+fi
 jar cfe MidiNewlineFixer.jar MidiNewlineFixer -C build/classes .
 rm -rf build
 echo "MidiNewlineFixer.jar compilato."
