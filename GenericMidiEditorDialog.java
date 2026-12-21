@@ -1068,7 +1068,14 @@ public final class GenericMidiEditorDialog extends JDialog {
         statusLabel.setForeground(new Color(160, 80, 0));
     }
 
+    private void commitActiveTableEdits() {
+        if (mixerTable != null && mixerTable.isEditing() && mixerTable.getCellEditor() != null) {
+            mixerTable.getCellEditor().stopCellEditing();
+        }
+    }
+
     private void applyChanges() {
+        commitActiveTableEdits();
         stopPlayback();
         try {
             byte[] updated = model.toFileBytes();
@@ -1085,6 +1092,7 @@ public final class GenericMidiEditorDialog extends JDialog {
     }
 
     private void attemptClose() {
+        commitActiveTableEdits();
         if (dirty) {
             int c = JOptionPane.showConfirmDialog(this,
                     "Ci sono modifiche non applicate nell'Editor MIDI.\nVuoi chiudere senza applicarle?",
