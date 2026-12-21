@@ -93,6 +93,7 @@ public final class MidiFixer {
         public boolean stripLeadingNewlines = true;
         public boolean stripLeadingLineSpaces = true;
         public boolean stripAllRightsReserved = true;
+        public boolean ignoreSingleUnsyncedLine = true;
         public boolean autoInsertNewlines = false;
         public int autoNewlineMaxChars = 36;
         public int autoNewlineGapMs = 1200;
@@ -113,6 +114,7 @@ public final class MidiFixer {
             o.stripLeadingNewlines = this.stripLeadingNewlines;
             o.stripLeadingLineSpaces = this.stripLeadingLineSpaces;
             o.stripAllRightsReserved = this.stripAllRightsReserved;
+            o.ignoreSingleUnsyncedLine = this.ignoreSingleUnsyncedLine;
             o.autoInsertNewlines = this.autoInsertNewlines;
             o.autoNewlineMaxChars = this.autoNewlineMaxChars;
             o.autoNewlineGapMs = this.autoNewlineGapMs;
@@ -582,7 +584,8 @@ public final class MidiFixer {
 
         // Files with only a single unsynchronized text/lyric/WORDBOX line (not synced to melody notes)
         // must not be classified as "Da correggere", regardless of the selected karaoke input/output format.
-        if (!mtrkRanges.isEmpty()) {
+        boolean checkSingleUnsynced = (options == null || options.ignoreSingleUnsyncedLine);
+        if (checkSingleUnsynced && !mtrkRanges.isEmpty()) {
             boolean anyValidWb = false;
             boolean anyLyric = false;
             boolean anyWbCc31AfterTick0 = false;
@@ -597,6 +600,8 @@ public final class MidiFixer {
             long singleLyricTick = -1L;
             long singleRawTextTick = -1L;
             int singleRawTextTrackIdx = -1;
+            long singleWbTick = -1L;
+            int singleWbTrackIdx = -1;
             for (int i = 0; i < mtrkRanges.size(); i++) {
                 TrackSourceInfo ti = detectTrackSources(data, mtrkRanges.get(i)[0], mtrkRanges.get(i)[1]);
                 anyValidWb |= ti.hasValidWordBox;
@@ -617,13 +622,19 @@ public final class MidiFixer {
                     singleRawTextTick = ti.firstRawTextTick;
                     singleRawTextTrackIdx = i;
                 }
+                if (ti.validWordBoxLineCount == 1 && singleWbTick < 0) {
+                    singleWbTick = ti.firstValidWordBoxTick;
+                    singleWbTrackIdx = i;
+                }
             }
-            int noteTrackFilter = (smfFormat == 2) ? singleRawTextTrackIdx : -1;
+            int textTrackFilter = (smfFormat == 2) ? singleRawTextTrackIdx : -1;
+            int wbTrackFilter = (smfFormat == 2) ? singleWbTrackIdx : -1;
             boolean singleUnsyncedText = !anyValidWb && !anyLyric && totalRawTextEvents == 1
-                    && !(singleRawTextTick > 0L && hasNoteOnAtTick(data, mtrkRanges, singleRawTextTick, noteTrackFilter));
+                    && !(singleRawTextTick >= 0L && hasNoteOnAtTick(data, mtrkRanges, singleRawTextTick, textTrackFilter));
             boolean singleUnsyncedWb = totalValidWbLines == 1
                     && !anyWbCc31AfterTick0 && totalWbCc31Highlights <= 1
                     && !(totalWbCc31Highlights > 0 && anyNoteAtTick0)
+                    && !(singleWbTick >= 0L && hasNoteOnAtTick(data, mtrkRanges, singleWbTick, wbTrackFilter))
                     && !anyLyric && totalNonMetaTextEvents == 0;
             boolean singleUnsyncedLyric = !anyValidWb && totalLyricEvents == 1
                     && !anyLyricMultiLine && totalNonMetaTextEvents == 0
@@ -777,6 +788,7 @@ public final class MidiFixer {
         int nonMetaTextEventCount;
         long firstRawTextTick = -1L;
         int validWordBoxLineCount;
+        long firstValidWordBoxTick = -1L;
         int wordBoxCc31HighlightCount;
         boolean hasWordBoxCc31AfterTick0;
         int lyricEventCount;
@@ -1060,6 +1072,9 @@ public final class MidiFixer {
                     if (hasMeaningfulWordBoxText(wbText)) {
                         info.hasValidWordBox = true;
                         info.validWordBoxLineCount++;
+                        if (info.firstValidWordBoxTick < 0L) {
+                            info.firstValidWordBoxTick = absTick;
+                        }
                     }
                 }
                 pos = payloadStart + payloadLen;
