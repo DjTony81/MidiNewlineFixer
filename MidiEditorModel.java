@@ -285,6 +285,7 @@ public final class MidiEditorModel {
     private int smfFormat;
     private int division;
     private final List<TrackData> tracks = new ArrayList<TrackData>();
+    private final List<Object> chunkOrder = new ArrayList<Object>();
     private byte[] trailingAfterTracks = new byte[0];
 
     // RIFF-MIDI wrapper preservation
@@ -987,6 +988,11 @@ public final class MidiEditorModel {
             boolean isMTrk = (smf[pos] == 'M' && smf[pos + 1] == 'T' && smf[pos + 2] == 'r' && smf[pos + 3] == 'k');
             int chunkLen = readInt32BE(smf, pos + 4);
             if (!isMTrk) {
+                if (chunkLen >= 0 && pos + 8L + chunkLen <= smf.length) {
+                    model.chunkOrder.add(Arrays.copyOfRange(smf, pos, pos + 8 + chunkLen));
+                    pos += 8 + chunkLen;
+                    continue;
+                }
                 model.trailingAfterTracks = Arrays.copyOfRange(smf, pos, smf.length);
                 pos = smf.length;
                 break;
@@ -996,19 +1002,17 @@ public final class MidiEditorModel {
             }
             TrackData td = parseTrack(model, smf, pos + 8, pos + 8 + chunkLen, trackIdx);
             model.tracks.add(td);
+            model.chunkOrder.add(td);
             trackIdx++;
             pos += 8 + chunkLen;
-            if (declaredTracks > 0 && trackIdx >= declaredTracks && pos < smf.length) {
-                // Keep any trailing non-MTrk chunks (e.g. Yamaha CASM/XF)
-                if (!(pos + 4 <= smf.length && smf[pos] == 'M' && smf[pos + 1] == 'T'
-                        && smf[pos + 2] == 'r' && smf[pos + 3] == 'k')) {
-                    model.trailingAfterTracks = Arrays.copyOfRange(smf, pos, smf.length);
-                    break;
-                }
-            }
+        }
+        if (pos < smf.length) {
+            model.trailingAfterTracks = Arrays.copyOfRange(smf, pos, smf.length);
         }
         if (model.tracks.isEmpty()) {
-            model.tracks.add(new TrackData());
+            TrackData empty = new TrackData();
+            model.tracks.add(empty);
+            model.chunkOrder.add(empty);
         }
         return model;
     }
@@ -1134,11 +1138,26 @@ public final class MidiEditorModel {
         writeUint16BE(out, nTracks);
         writeUint16BE(out, division);
 
-        for (int t = 0; t < nTracks; t++) {
-            byte[] trkBytes = serializeTrack(tracks.get(t));
-            out.write('M'); out.write('T'); out.write('r'); out.write('k');
-            writeInt32BE(out, trkBytes.length);
-            out.write(trkBytes, 0, trkBytes.length);
+        if (!chunkOrder.isEmpty()) {
+            for (int i = 0; i < chunkOrder.size(); i++) {
+                Object entry = chunkOrder.get(i);
+                if (entry instanceof TrackData) {
+                    byte[] trkBytes = serializeTrack((TrackData) entry);
+                    out.write('M'); out.write('T'); out.write('r'); out.write('k');
+                    writeInt32BE(out, trkBytes.length);
+                    out.write(trkBytes, 0, trkBytes.length);
+                } else if (entry instanceof byte[]) {
+                    byte[] rawChunk = (byte[]) entry;
+                    out.write(rawChunk, 0, rawChunk.length);
+                }
+            }
+        } else {
+            for (int t = 0; t < nTracks; t++) {
+                byte[] trkBytes = serializeTrack(tracks.get(t));
+                out.write('M'); out.write('T'); out.write('r'); out.write('k');
+                writeInt32BE(out, trkBytes.length);
+                out.write(trkBytes, 0, trkBytes.length);
+            }
         }
         if (trailingAfterTracks != null && trailingAfterTracks.length > 0) {
             out.write(trailingAfterTracks, 0, trailingAfterTracks.length);
