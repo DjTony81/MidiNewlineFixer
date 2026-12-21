@@ -60,6 +60,7 @@ public class MidiFixerTest {
         testFreeTextInsertionStartAndEnd();
         testSingleUnsyncedTextEventIgnored();
         testSplitAndMergeSyllablesEdits();
+        testGenericMidiEditorModel();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2395,6 +2396,114 @@ public class MidiFixerTest {
 
         passed++;
         System.out.println("PASS: testSplitAndMergeSyllablesEdits");
+    }
+
+    private static void testGenericMidiEditorModel() throws Exception {
+        // Build multi-channel SMF with Tempo (120 BPM = 500000 us), Piano (Ch 1), Drums (Ch 10), and chords
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x51, new byte[]{0x07, (byte) 0xA1, 0x20}), // 120 BPM
+                metaEvent(0, 0x03, "Piano Track".getBytes(StandardCharsets.ISO_8859_1)),
+                rawEvent(0, new byte[]{(byte) 0xC0, 0}),                  // Ch 1 Acoustic Grand Piano
+                rawEvent(0, new byte[]{(byte) 0xB0, 7, 100}),             // Ch 1 Vol 100
+                rawEvent(0, new byte[]{(byte) 0xB0, 10, 64}),             // Ch 1 Pan 64
+                metaEvent(0, 0x01, "%D/F#".getBytes(StandardCharsets.ISO_8859_1)),
+                wordBoxSysEx(0, 0x01, "Am7"),
+                rawEvent(480, new byte[]{(byte) 0x90, 60, 100}),          // Ch 1 C4
+                rawEvent(0, new byte[]{(byte) 0x99, 36, 110}),            // Ch 10 Bass Drum
+                rawEvent(240, new byte[]{(byte) 0x80, 60, 0}),
+                rawEvent(0, new byte[]{(byte) 0x89, 36, 0}),
+                endOfTrack(0)
+        ));
+
+        // 1. Parse & analyze channels
+        MidiEditorModel m = MidiEditorModel.parse(smf);
+        assertEquals(0, m.getSmfFormat(), "editor model format 0");
+        assertEquals(1, m.getTrackCount(), "editor model 1 track");
+        assertTrue(Math.abs(m.getInitialBpm() - 120.0) < 0.05, "initial BPM 120");
+        List<MidiEditorModel.ChannelSummary> chs = m.analyzeChannels();
+        assertTrue(chs.get(0).active && chs.get(0).noteCount == 1, "Ch 1 active with 1 note");
+        assertTrue(chs.get(9).active && chs.get(9).noteCount == 1, "Ch 10 drums active with 1 note");
+        assertEquals(100, chs.get(0).volume, "Ch 1 initial volume 100");
+        assertEquals(64, chs.get(0).pan, "Ch 1 initial pan 64");
+
+        // 2. Apply mixer changes (PC=25 steel guitar, Vol=120, Pan=30, Reverb=80, Chorus=20, Transpose=+2)
+        m.applyChannelSettings(0, 25, 120, 30, 80, 20, 2);
+        m.applyChannelSettings(9, 0, 110, 64, 0, 0, 5); // transpose must be ignored on Ch 10 drums
+        List<MidiEditorModel.ChannelSummary> chs2 = m.analyzeChannels();
+        assertEquals(25, chs2.get(0).program, "Ch 1 updated program 25");
+        assertEquals(120, chs2.get(0).volume, "Ch 1 updated volume 120");
+        assertEquals(30, chs2.get(0).pan, "Ch 1 updated pan 30");
+        assertEquals(80, chs2.get(0).reverb, "Ch 1 inserted reverb 80");
+        assertEquals(20, chs2.get(0).chorus, "Ch 1 inserted chorus 20");
+
+        // Verify Ch 1 note transposed 60 -> 62, Ch 10 drum stayed 36
+        int ch1Note = -1;
+        int ch10Note = -1;
+        for (MidiEditorModel.MidiEventItem ev : m.getAllEvents()) {
+            if (ev.getKind() == MidiEditorModel.EventKind.NOTE_ON) {
+                if (ev.getChannel() == 0) ch1Note = ev.data1;
+                if (ev.getChannel() == 9) ch10Note = ev.data1;
+            }
+        }
+        assertEquals(62, ch1Note, "Ch 1 note transposed +2 to D4 (62)");
+        assertEquals(36, ch10Note, "Ch 10 drum note untouched (36)");
+
+        // 3. Tempo scaling 120 -> 150 BPM
+        m.scaleAllTempos(150.0 / 120.0);
+        assertTrue(Math.abs(m.getInitialBpm() - 150.0) < 0.1, "tempo scaled to 150 BPM");
+
+        // 4. Chords detection, transpose, add, and format conversion
+        List<MidiEditorModel.MidiEventItem> chords = m.getChordEvents();
+        assertEquals(2, chords.size(), "2 chords detected (%D/F# and WORDBOX Am7)");
+        int trCount = m.transposeAllChords(2, false);
+        assertEquals(2, trCount, "both chords transposed +2");
+        assertEquals("E/G#", MidiEditorModel.getChordText(chords.get(0)), "D/F# +2 -> E/G#");
+        assertEquals("Bm7", MidiEditorModel.getChordText(chords.get(1)), "Am7 +2 -> Bm7");
+        assertEquals("Db", MidiEditorModel.transposeChordSymbol("C", 1, true), "flat preference C +1 -> Db");
+        m.addChordEvent(0, 480L, "G7/B", MidiEditorModel.ChordFormat.TEXT_META);
+        assertEquals(3, m.getChordEvents().size(), "3 chords after add");
+        m.convertAllChordsFormat(MidiEditorModel.ChordFormat.WORDBOX_SYSEX);
+        for (MidiEditorModel.MidiEventItem cEv : m.getChordEvents()) {
+            assertTrue(MidiEditorModel.isWordBoxChordEvent(cEv), "all chords converted to WORDBOX SysEx");
+        }
+
+        // 5. Remove muted channel (mute Ch 10)
+        boolean[] muted = new boolean[16];
+        muted[9] = true;
+        int removed = m.removeMutedChannels(muted, new boolean[16]);
+        assertTrue(removed >= 2, "removed muted Ch 10 events");
+        assertTrue(!m.analyzeChannels().get(9).active, "Ch 10 no longer active after removal");
+
+        // 6. Round-trip serialization produces valid playable SMF
+        byte[] outSmf = m.toFileBytes();
+        assertTrue(MidiSystem.getSequence(new ByteArrayInputStream(outSmf)) != null, "serialized SMF valid for MidiSystem");
+        MidiEditorModel reparsed = MidiEditorModel.parse(outSmf);
+        assertEquals(25, reparsed.analyzeChannels().get(0).program, "reparsed program preserved");
+        assertEquals(3, reparsed.getChordEvents().size(), "reparsed 3 WORDBOX chords preserved");
+        assertTrue(Math.abs(reparsed.getInitialBpm() - 150.0) < 0.1, "reparsed 150 BPM preserved");
+
+        // 7. RIFF-MIDI wrapper round-trip preservation
+        ByteArrayOutputStream rmiBuf = new ByteArrayOutputStream();
+        int pad = smf.length & 1;
+        int riffSize = 4 + 8 + smf.length + pad;
+        rmiBuf.write(new byte[]{'R', 'I', 'F', 'F'});
+        rmiBuf.write(new byte[]{(byte) (riffSize & 0xFF), (byte) ((riffSize >> 8) & 0xFF),
+                (byte) ((riffSize >> 16) & 0xFF), (byte) ((riffSize >> 24) & 0xFF)});
+        rmiBuf.write(new byte[]{'R', 'M', 'I', 'D', 'd', 'a', 't', 'a'});
+        rmiBuf.write(new byte[]{(byte) (smf.length & 0xFF), (byte) ((smf.length >> 8) & 0xFF),
+                (byte) ((smf.length >> 16) & 0xFF), (byte) ((smf.length >> 24) & 0xFF)});
+        rmiBuf.write(smf);
+        if (pad != 0) rmiBuf.write(0);
+        byte[] rmi = rmiBuf.toByteArray();
+        MidiEditorModel rmiModel = MidiEditorModel.parse(rmi);
+        assertTrue(rmiModel.isRiffMidi(), "RIFF-MIDI detected");
+        byte[] rmiOut = rmiModel.toFileBytes();
+        assertTrue(rmiOut.length > 28 && rmiOut[0] == 'R' && rmiOut[1] == 'I' && rmiOut[8] == 'R' && rmiOut[9] == 'M',
+                "RIFF-MIDI header preserved on output");
+        assertTrue(MidiFixer.fixBytes(rmiOut, new MidiFixer.Options()).validMidi, "RIFF-MIDI output valid in MidiFixer");
+
+        passed++;
+        System.out.println("PASS: testGenericMidiEditorModel");
     }
 
     private static void deleteTree(Path dir) {
