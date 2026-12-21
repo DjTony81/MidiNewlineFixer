@@ -2255,12 +2255,12 @@ public class MidiFixerTest {
         assertTrue(!resSynced.unsyncedSingleText, "2+ FF 01 events not unsyncedSingleText");
         assertEquals(1, resSynced.textFixes, "2+ FF 01 event CRLF fixed");
 
-        // 4. Explicit InputLyricSource.TEXT still processes single FF 01 event when user requests it
+        // 4. Explicit InputLyricSource (regardless of karaoke format) still ignores single unsynced text
         MidiFixer.Options optExplicitText = new MidiFixer.Options();
         optExplicitText.inputSource = MidiFixer.InputLyricSource.TEXT;
         MidiFixer.Result resExplicit = MidiFixer.fixBytes(singleTextFmt0, optExplicitText);
-        assertTrue(resExplicit.validMidi && resExplicit.modified(), "explicit TEXT input still fixes single FF 01");
-        assertTrue(!resExplicit.unsyncedSingleText, "explicit TEXT input does not flag unsyncedSingleText");
+        assertTrue(resExplicit.validMidi && !resExplicit.modified(), "explicit TEXT input also ignores single unsynced FF 01");
+        assertTrue(resExplicit.unsyncedSingleText, "explicit TEXT input flags unsyncedSingleText");
 
         // 5. Explicit OutputLyricFormat (e.g. TUNE1000 / WORDBOX) with AUTO input still ignores single unsynced Text
         MidiFixer.Options optOutTune = new MidiFixer.Options();

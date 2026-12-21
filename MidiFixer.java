@@ -581,11 +581,8 @@ public final class MidiFixer {
         }
 
         // Files with only a single unsynchronized text/lyric/WORDBOX line (not synced to melody notes)
-        // must not be classified as "Da correggere" in auto input mode (even when an output format is selected).
-        boolean autoInputMode = (options == null
-                || options.inputSource == null
-                || options.inputSource == InputLyricSource.AUTO);
-        if (autoInputMode && !mtrkRanges.isEmpty()) {
+        // must not be classified as "Da correggere", regardless of the selected karaoke input/output format.
+        if (!mtrkRanges.isEmpty()) {
             boolean anyValidWb = false;
             boolean anyLyric = false;
             boolean anyWbCc31AfterTick0 = false;
