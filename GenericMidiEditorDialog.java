@@ -82,6 +82,7 @@ public final class GenericMidiEditorDialog extends JDialog {
     private final JTable mixerTable = new JTable(mixerTableModel);
     private final JSpinner spGlobalTranspose = new JSpinner(new SpinnerNumberModel(0, -24, 24, 1));
     private final JCheckBox chkTransposeChordsToo = new JCheckBox("Includi accordi", true);
+    private final JCheckBox chkPreferFlats = new JCheckBox("Bemolli (b)", false);
 
     // Tab 2: Tempo & Metadata
     private final TempoTableModel tempoTableModel = new TempoTableModel();
@@ -198,6 +199,8 @@ public final class GenericMidiEditorDialog extends JDialog {
         spGlobalTranspose.setPreferredSize(new Dimension(58, 24));
         bar.add(spGlobalTranspose);
         bar.add(chkTransposeChordsToo);
+        bar.add(chkPreferFlats);
+        chkTransposeChordsToo.addActionListener(e -> chkPreferFlats.setEnabled(chkTransposeChordsToo.isSelected()));
         JButton btnDoTranspose = new JButton("Trasponi");
         btnDoTranspose.addActionListener(e -> transposeWholeSong());
         bar.add(btnDoTranspose);
@@ -262,7 +265,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         }
         int chordsChanged = 0;
         if (chkTransposeChordsToo.isSelected()) {
-            chordsChanged = model.transposeAllChords(semi, false);
+            chordsChanged = model.transposeAllChords(semi, chkPreferFlats.isSelected());
         }
         spGlobalTranspose.setValue(0);
         markDirty("Brano trasposto di " + (semi > 0 ? "+" : "") + semi + " semitoni"
