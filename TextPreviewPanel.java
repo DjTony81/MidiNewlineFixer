@@ -67,6 +67,7 @@ public class TextPreviewPanel extends JPanel {
     private final JCheckBox chkWrap = new JCheckBox("A capo automatico", false);
     private final JButton btnWordBoxFit = new JButton("Incastra testo WORDBOX...");
     private final JButton btnNoteEditor = new JButton("Editor sillabe / note...");
+    private final JButton btnChordEditor = new JButton("Editor accordi...");
     private final JButton btnMidiEditor = new JButton("Editor MIDI...");
     private final JButton btnUndo = new JButton("Undo");
     private final JButton btnSaveEdits = new JButton("Applica");
@@ -295,6 +296,8 @@ public class TextPreviewPanel extends JPanel {
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setToolTipText("Apre l'editor avanzato con piano roll per agganciare le sillabe alle note MIDI");
         btnNoteEditor.setEnabled(false);
+        btnChordEditor.setToolTipText("Apre l'editor accordi con timeline a misure/beat, griglia snap 1/1..1/16, NoChords e import/export | ... |");
+        btnChordEditor.setEnabled(false);
         btnMidiEditor.setToolTipText("Apre l'editor MIDI generico (Mixer canali/strumenti GM, Tempo BPM, Accordi e Lista eventi MIDI)");
         btnMidiEditor.setEnabled(false);
         btnUndo.setToolTipText("Annulla l'ultima modifica fino al salvataggio su disco con Elabora/Salva (Ctrl+Z)");
@@ -313,6 +316,7 @@ public class TextPreviewPanel extends JPanel {
         });
         btnWordBoxFit.addActionListener(e -> openWordBoxFitDialog());
         btnNoteEditor.addActionListener(e -> openNoteEditor());
+        btnChordEditor.addActionListener(e -> openChordEditor());
         btnMidiEditor.addActionListener(e -> openGenericMidiEditor());
         btnUndo.addActionListener(e -> undo());
         btnSaveEdits.addActionListener(e -> triggerSave());
@@ -322,6 +326,7 @@ public class TextPreviewPanel extends JPanel {
         controls.add(chkWrap);
         controls.add(btnWordBoxFit);
         controls.add(btnNoteEditor);
+        controls.add(btnChordEditor);
         controls.add(btnMidiEditor);
         controls.add(btnUndo);
         controls.add(btnSaveEdits);
@@ -479,6 +484,7 @@ public class TextPreviewPanel extends JPanel {
             btnUndo.setEnabled(false);
             btnSaveEdits.setEnabled(false);
             btnNoteEditor.setEnabled(false);
+            btnChordEditor.setEnabled(false);
             btnMidiEditor.setEnabled(false);
             btnWordBoxFit.setEnabled(false);
         } else {
@@ -487,6 +493,7 @@ public class TextPreviewPanel extends JPanel {
             btnUndo.setEnabled(hasPreview && canUndo());
             btnSaveEdits.setEnabled(hasPreview && dirty && saveHandler != null && !eventSpans.isEmpty());
             btnNoteEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
+            btnChordEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
             btnMidiEditor.setEnabled(hasPreview && currentPreview.baseAfterBytes != null);
             btnWordBoxFit.setEnabled(hasPreview && currentPreview.wordBoxOnlyQuestionMarks);
         }
@@ -502,6 +509,7 @@ public class TextPreviewPanel extends JPanel {
         dirty = false;
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
+        btnChordEditor.setEnabled(false);
         btnMidiEditor.setEnabled(false);
         btnUndo.setEnabled(false);
         btnSaveEdits.setEnabled(false);
@@ -534,6 +542,7 @@ public class TextPreviewPanel extends JPanel {
         dirty = false;
         btnWordBoxFit.setEnabled(false);
         btnNoteEditor.setEnabled(false);
+        btnChordEditor.setEnabled(false);
         btnMidiEditor.setEnabled(false);
         btnUndo.setEnabled(false);
         btnSaveEdits.setEnabled(false);
@@ -578,6 +587,7 @@ public class TextPreviewPanel extends JPanel {
         }
         btnWordBoxFit.setEnabled(hasWbQ);
         btnNoteEditor.setEnabled(data != null && data.baseAfterBytes != null);
+        btnChordEditor.setEnabled(data != null && data.baseAfterBytes != null);
         btnMidiEditor.setEnabled(data != null && data.baseAfterBytes != null);
         undoStack.clear();
         btnUndo.setEnabled(canUndoStagedCurrent());
@@ -611,6 +621,41 @@ public class TextPreviewPanel extends JPanel {
                 name,
                 rawBytes,
                 new WordBoxFitDialog.SaveCallback() {
+                    @Override
+                    public boolean onSave(byte[] updatedMidiBytes) {
+                        if (saveHandler != null && currentFile != null) {
+                            return saveHandler.onSaveEditedMidi(currentFile, updatedMidiBytes);
+                        }
+                        return false;
+                    }
+                });
+        dlg.setVisible(true);
+    }
+
+    private void openChordEditor() {
+        if (currentPreview == null || currentPreview.baseAfterBytes == null || currentFile == null) {
+            return;
+        }
+        if (dirty) {
+            int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "Ci sono modifiche di testo non applicate nel pannello Dopo.\n"
+                            + "Applicando dall'Editor Accordi queste modifiche andranno perse.\n"
+                            + "Vuoi aprire comunque l'Editor Accordi sull'ultima versione applicata?",
+                    "Editor Accordi",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (choice != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+        String name = (currentFile.getFileName() != null) ? currentFile.getFileName().toString() : "MIDI";
+        java.awt.Window owner = SwingUtilities.getWindowAncestor(this);
+        ChordEditorDialog dlg = new ChordEditorDialog(
+                owner,
+                name,
+                currentPreview.baseAfterBytes,
+                new ChordEditorDialog.SaveCallback() {
                     @Override
                     public boolean onSave(byte[] updatedMidiBytes) {
                         if (saveHandler != null && currentFile != null) {

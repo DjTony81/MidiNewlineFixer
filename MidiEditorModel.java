@@ -883,8 +883,23 @@ public final class MidiEditorModel {
         return chords.size();
     }
 
+    public static boolean isNoChordSymbol(String chord) {
+        if (chord == null) {
+            return false;
+        }
+        String c = chord.trim();
+        if (c.startsWith("[") && c.endsWith("]") && c.length() >= 3) {
+            c = c.substring(1, c.length() - 1).trim();
+        }
+        if (c.startsWith("%")) {
+            c = c.substring(1).trim();
+        }
+        return c.equalsIgnoreCase("NoChords") || c.equalsIgnoreCase("NoChord")
+                || c.equalsIgnoreCase("N.C.") || c.equalsIgnoreCase("NC");
+    }
+
     public static String transposeChordSymbol(String chord, int semitones, boolean preferFlats) {
-        if (chord == null || chord.isEmpty() || semitones == 0) {
+        if (chord == null || chord.isEmpty() || semitones == 0 || isNoChordSymbol(chord)) {
             return (chord == null) ? "" : chord;
         }
         int s = ((semitones % 12) + 12) % 12;
@@ -911,6 +926,389 @@ public final class MidiEditorModel {
             return prefix + mainPart + "/" + bassPart + suffix;
         }
         return prefix + transposeSingleRoot(core, s, preferFlats) + suffix;
+    }
+
+    // ==================== Grid Snap, Time Signatures & Bar-Based Chord Sheet ====================
+
+    public enum GridDivision {
+        WHOLE("1/1 (Misura)", 1),
+        HALF("1/2", 2),
+        QUARTER("1/4 (Beat)", 4),
+        EIGHTH("1/8", 8),
+        SIXTEENTH("1/16", 16);
+
+        public final String label;
+        public final int denominator;
+
+        GridDivision(String label, int denominator) {
+            this.label = label;
+            this.denominator = denominator;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    public static final class MeasureInfo {
+        public final int measureNumber; // 1-based
+        public final long startTick;
+        public final long lengthTicks;
+        public final int numerator;
+        public final int denominator;
+        public final long beatTicks;
+
+        public MeasureInfo(int measureNumber, long startTick, long lengthTicks, int numerator, int denominator, long beatTicks) {
+            this.measureNumber = measureNumber;
+            this.startTick = startTick;
+            this.lengthTicks = lengthTicks;
+            this.numerator = numerator;
+            this.denominator = denominator;
+            this.beatTicks = beatTicks;
+        }
+
+        public long endTick() {
+            return startTick + lengthTicks;
+        }
+    }
+
+    public static final class TimeSigMap {
+        private final int ppq;
+        private final List<long[]> changes = new ArrayList<long[]>(); // [tick, num, den]
+
+        public TimeSigMap(int ppq, List<MidiEventItem> allEvents) {
+            this.ppq = (ppq > 0 && (ppq & 0x8000) == 0) ? ppq : 480;
+            List<MidiEventItem> tsEvents = new ArrayList<MidiEventItem>();
+            if (allEvents != null) {
+                for (int i = 0; i < allEvents.size(); i++) {
+                    MidiEventItem ev = allEvents.get(i);
+                    if (ev.status == 0xFF && ev.metaType == 0x58 && ev.payload != null && ev.payload.length >= 2) {
+                        tsEvents.add(ev);
+                    }
+                }
+            }
+            Collections.sort(tsEvents, new Comparator<MidiEventItem>() {
+                @Override
+                public int compare(MidiEventItem a, MidiEventItem b) {
+                    int c = Long.compare(a.tick, b.tick);
+                    return (c != 0) ? c : Integer.compare(a.orderHint, b.orderHint);
+                }
+            });
+            for (int i = 0; i < tsEvents.size(); i++) {
+                MidiEventItem ev = tsEvents.get(i);
+                int num = Math.max(1, ev.payload[0] & 0xFF);
+                int denPow = Math.min(6, ev.payload[1] & 0xFF);
+                int den = 1 << denPow;
+                if (!changes.isEmpty() && changes.get(changes.size() - 1)[0] == ev.tick) {
+                    changes.set(changes.size() - 1, new long[]{ev.tick, num, den});
+                } else {
+                    changes.add(new long[]{ev.tick, num, den});
+                }
+            }
+            if (changes.isEmpty() || changes.get(0)[0] > 0L) {
+                changes.add(0, new long[]{0L, 4L, 4L});
+            }
+        }
+
+        public int getPpq() {
+            return ppq;
+        }
+
+        private long[] sigAtTick(long tick) {
+            long[] cur = changes.get(0);
+            for (int i = 1; i < changes.size(); i++) {
+                if (changes.get(i)[0] <= tick) {
+                    cur = changes.get(i);
+                } else {
+                    break;
+                }
+            }
+            return cur;
+        }
+
+        public MeasureInfo getMeasure(int measureNumber) {
+            int target = Math.max(1, measureNumber);
+            long curTick = 0L;
+            int m = 1;
+            while (true) {
+                long[] sig = sigAtTick(curTick);
+                int num = (int) sig[1];
+                int den = (int) sig[2];
+                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
+                long lenTicks = Math.max(1L, beatTicks * num);
+                if (m == target) {
+                    return new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks);
+                }
+                curTick += lenTicks;
+                m++;
+            }
+        }
+
+        public MeasureInfo getMeasureAtTick(long tick) {
+            long t = Math.max(0L, tick);
+            long curTick = 0L;
+            int m = 1;
+            while (true) {
+                long[] sig = sigAtTick(curTick);
+                int num = (int) sig[1];
+                int den = (int) sig[2];
+                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
+                long lenTicks = Math.max(1L, beatTicks * num);
+                if (t < curTick + lenTicks) {
+                    return new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks);
+                }
+                curTick += lenTicks;
+                m++;
+            }
+        }
+
+        public List<MeasureInfo> getMeasuresUpToTick(long maxTick) {
+            List<MeasureInfo> list = new ArrayList<MeasureInfo>();
+            long limit = Math.max(0L, maxTick);
+            long curTick = 0L;
+            int m = 1;
+            while (curTick <= limit || list.isEmpty()) {
+                long[] sig = sigAtTick(curTick);
+                int num = (int) sig[1];
+                int den = (int) sig[2];
+                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
+                long lenTicks = Math.max(1L, beatTicks * num);
+                list.add(new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks));
+                curTick += lenTicks;
+                m++;
+                if (m > 10000) {
+                    break;
+                }
+            }
+            return list;
+        }
+
+        public long gridStepTicks(GridDivision grid, MeasureInfo mi) {
+            if (grid == null || grid == GridDivision.QUARTER) {
+                return Math.max(1L, (long) ppq);
+            }
+            switch (grid) {
+                case WHOLE: return (mi != null) ? mi.lengthTicks : Math.max(1L, ppq * 4L);
+                case HALF: return Math.max(1L, ppq * 2L);
+                case EIGHTH: return Math.max(1L, ppq / 2L);
+                case SIXTEENTH: return Math.max(1L, ppq / 4L);
+                default: return Math.max(1L, (long) ppq);
+            }
+        }
+
+        public long snapTickToGrid(long tick, GridDivision grid) {
+            long t = Math.max(0L, tick);
+            MeasureInfo mi = getMeasureAtTick(t);
+            long step = gridStepTicks(grid, mi);
+            long offset = t - mi.startTick;
+            long snappedOffset = Math.round((double) offset / (double) step) * step;
+            if (snappedOffset >= mi.lengthTicks) {
+                return mi.endTick();
+            }
+            return mi.startTick + Math.max(0L, snappedOffset);
+        }
+
+        public String formatMeasureBeat(long tick) {
+            MeasureInfo mi = getMeasureAtTick(tick);
+            long off = Math.max(0L, tick - mi.startTick);
+            int beat = (int) (off / mi.beatTicks) + 1;
+            long rem = off % mi.beatTicks;
+            return mi.measureNumber + ":" + beat + ":" + String.format(java.util.Locale.US, "%03d", rem);
+        }
+    }
+
+    public TimeSigMap buildTimeSigMap() {
+        return new TimeSigMap(division, getAllEvents());
+    }
+
+    public int quantizeAllChords(GridDivision grid) {
+        if (grid == null) {
+            return 0;
+        }
+        TimeSigMap tsm = buildTimeSigMap();
+        List<MidiEventItem> chords = getChordEvents();
+        int moved = 0;
+        for (int i = 0; i < chords.size(); i++) {
+            MidiEventItem ev = chords.get(i);
+            long snapped = tsm.snapTickToGrid(ev.tick, grid);
+            if (snapped != ev.tick) {
+                ev.tick = snapped;
+                moved++;
+            }
+        }
+        return moved;
+    }
+
+    public static final class ChordSheetImportResult {
+        public final int measuresParsed;
+        public final int chordsAdded;
+
+        public ChordSheetImportResult(int measuresParsed, int chordsAdded) {
+            this.measuresParsed = measuresParsed;
+            this.chordsAdded = chordsAdded;
+        }
+    }
+
+    /**
+     * Parses a bar-delimited chord sheet where '|' separates measures and the number of
+     * tokens inside a measure determines beat placement, e.g.:
+     *   | Cm Fm | G7 Cm Fm D7 | |
+     * Measure 1: Cm (beat 1), Fm (beat 3 in 4/4)
+     * Measure 2: G7, Cm, Fm, D7 (each 1/4)
+     * Measure 3: empty (no chords)
+     * Also supports "NoChords" / "N.C." and "-" or "." as beat-skip placeholders.
+     */
+    public ChordSheetImportResult importChordSheet(String sheetText, int startMeasure,
+            ChordFormat format, int targetTrack, boolean replaceExisting) {
+        if (replaceExisting) {
+            List<MidiEventItem> existing = getChordEvents();
+            for (int i = 0; i < existing.size(); i++) {
+                removeEvent(existing.get(i));
+            }
+        }
+        if (sheetText == null || sheetText.trim().isEmpty()) {
+            return new ChordSheetImportResult(0, 0);
+        }
+        List<String> rawMeasures = new ArrayList<String>();
+        String[] lines = sheetText.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        for (int li = 0; li < lines.length; li++) {
+            String line = lines[li].trim();
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) {
+                continue;
+            }
+            if (line.indexOf('|') < 0) {
+                rawMeasures.add(line);
+                continue;
+            }
+            String[] parts = line.split("\\|", -1);
+            int start = (parts.length > 0 && parts[0].trim().isEmpty()) ? 1 : 0;
+            int end = (parts.length > start && parts[parts.length - 1].trim().isEmpty())
+                    ? parts.length - 1 : parts.length;
+            for (int pi = start; pi < end; pi++) {
+                rawMeasures.add(parts[pi]);
+            }
+        }
+
+        TimeSigMap tsm = buildTimeSigMap();
+        int mNum = Math.max(1, startMeasure);
+        int trk = Math.max(0, Math.min(tracks.size() - 1, targetTrack));
+        ChordFormat fmt = (format != null) ? format : ChordFormat.TEXT_META;
+        int added = 0;
+
+        for (int i = 0; i < rawMeasures.size(); i++) {
+            MeasureInfo mi = tsm.getMeasure(mNum + i);
+            String cell = rawMeasures.get(i).trim();
+            if (cell.isEmpty()) {
+                continue;
+            }
+            String[] tokens = cell.split("\\s+");
+            int n = tokens.length;
+            for (int ti = 0; ti < n; ti++) {
+                String tok = tokens[ti].trim();
+                if (tok.isEmpty() || tok.equals("-") || tok.equals(".")) {
+                    continue;
+                }
+                long tick = mi.startTick + Math.round((mi.lengthTicks * (double) ti) / (double) n);
+                addChordEvent(trk, tick, tok, fmt);
+                added++;
+            }
+        }
+        return new ChordSheetImportResult(rawMeasures.size(), added);
+    }
+
+    /**
+     * Exports all chord events in the model into the bar-delimited '| ... |' chord sheet format.
+     */
+    public String exportChordSheet(int barsPerLine) {
+        int bpl = Math.max(1, barsPerLine);
+        TimeSigMap tsm = buildTimeSigMap();
+        List<MidiEventItem> chords = getChordEvents();
+        if (chords.isEmpty()) {
+            return "|  |";
+        }
+        int lastMeasure = 1;
+        java.util.Map<Integer, List<MidiEventItem>> byMeasure = new java.util.HashMap<Integer, List<MidiEventItem>>();
+        for (int i = 0; i < chords.size(); i++) {
+            MidiEventItem ev = chords.get(i);
+            MeasureInfo mi = tsm.getMeasureAtTick(ev.tick);
+            if (mi.measureNumber > lastMeasure) {
+                lastMeasure = mi.measureNumber;
+            }
+            List<MidiEventItem> bucket = byMeasure.get(Integer.valueOf(mi.measureNumber));
+            if (bucket == null) {
+                bucket = new ArrayList<MidiEventItem>();
+                byMeasure.put(Integer.valueOf(mi.measureNumber), bucket);
+            }
+            bucket.add(ev);
+        }
+
+        int[] candidateSlots = {1, 2, 3, 4, 6, 8, 12, 16};
+        long tol = Math.max(2L, tsm.getPpq() / 48L);
+        StringBuilder sb = new StringBuilder();
+        for (int m = 1; m <= lastMeasure; m++) {
+            if ((m - 1) % bpl == 0) {
+                if (m > 1) {
+                    sb.append("\n");
+                }
+                sb.append("|");
+            }
+            List<MidiEventItem> bucket = byMeasure.get(Integer.valueOf(m));
+            if (bucket == null || bucket.isEmpty()) {
+                sb.append("  |");
+                continue;
+            }
+            MeasureInfo mi = tsm.getMeasure(m);
+            String cellStr = formatMeasureChordsForSheet(mi, bucket, candidateSlots, tol);
+            sb.append(" ").append(cellStr).append(" |");
+        }
+        return sb.toString();
+    }
+
+    private static String formatMeasureChordsForSheet(MeasureInfo mi, List<MidiEventItem> bucket,
+            int[] candidateSlots, long tol) {
+        // Try smallest equal subdivision where each chord lands uniquely on a slot
+        for (int ci = 0; ci < candidateSlots.length; ci++) {
+            int n = candidateSlots[ci];
+            if (n < bucket.size()) {
+                continue;
+            }
+            String[] slots = new String[n];
+            boolean ok = true;
+            for (int i = 0; i < bucket.size(); i++) {
+                MidiEventItem ev = bucket.get(i);
+                long off = Math.max(0L, ev.tick - mi.startTick);
+                double exactSlot = (off * (double) n) / (double) mi.lengthTicks;
+                int slotIdx = (int) Math.round(exactSlot);
+                if (slotIdx < 0 || slotIdx >= n) {
+                    ok = false;
+                    break;
+                }
+                long expectedOff = Math.round((mi.lengthTicks * (double) slotIdx) / (double) n);
+                if (Math.abs(off - expectedOff) > tol || slots[slotIdx] != null) {
+                    ok = false;
+                    break;
+                }
+                String txt = getChordText(ev);
+                slots[slotIdx] = txt.isEmpty() ? "NoChords" : txt.replace(' ', '_');
+            }
+            if (ok) {
+                StringBuilder out = new StringBuilder();
+                for (int si = 0; si < n; si++) {
+                    if (si > 0) out.append(' ');
+                    out.append(slots[si] != null ? slots[si] : "-");
+                }
+                return out.toString();
+            }
+        }
+        // Fallback: emit tokens in chronological order
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < bucket.size(); i++) {
+            if (i > 0) out.append(' ');
+            String txt = getChordText(bucket.get(i));
+            out.append(txt.isEmpty() ? "NoChords" : txt.replace(' ', '_'));
+        }
+        return out.toString();
     }
 
     private static String transposeSingleRoot(String part, int semitonesMod12, boolean preferFlats) {

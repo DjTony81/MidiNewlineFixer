@@ -61,6 +61,7 @@ public class MidiFixerTest {
         testSingleUnsyncedTextEventIgnored();
         testSplitAndMergeSyllablesEdits();
         testGenericMidiEditorModel();
+        testChordEditorGridAndBarSheetImportExport();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2537,6 +2538,89 @@ public class MidiFixerTest {
 
         passed++;
         System.out.println("PASS: testGenericMidiEditorModel");
+    }
+
+    private static void testChordEditorGridAndBarSheetImportExport() throws Exception {
+        // 4/4 SMF at PPQ=480 (1 measure = 1920 ticks, 1 beat = 480 ticks)
+        byte[] smf = buildSmf(buildTrack(
+                metaEvent(0, 0x58, new byte[]{4, 2, 24, 8}),
+                rawEvent(0, new byte[]{(byte) 0x90, 60, 100}),
+                rawEvent(7680, new byte[]{(byte) 0x80, 60, 0}),
+                endOfTrack(0)
+        ));
+
+        MidiEditorModel m = MidiEditorModel.parse(smf);
+        MidiEditorModel.TimeSigMap tsm = m.buildTimeSigMap();
+        long ppq = tsm.getPpq();
+        long bar = ppq * 4L;
+
+        // 1. Verify snap grid 1/1, 1/2, 1/4, 1/8, 1/16
+        assertEquals(0L, tsm.snapTickToGrid(bar / 4, MidiEditorModel.GridDivision.WHOLE), "1/1 snap -> 0");
+        assertEquals(bar, tsm.snapTickToGrid((bar * 3) / 4, MidiEditorModel.GridDivision.WHOLE), "1/1 snap -> bar 2");
+        assertEquals(bar / 2, tsm.snapTickToGrid(bar / 2 - ppq / 4, MidiEditorModel.GridDivision.HALF), "1/2 snap -> half bar");
+        assertEquals(ppq, tsm.snapTickToGrid(ppq + ppq / 10, MidiEditorModel.GridDivision.QUARTER), "1/4 snap -> beat 2");
+        assertEquals(ppq / 2, tsm.snapTickToGrid(ppq / 2 - ppq / 12, MidiEditorModel.GridDivision.EIGHTH), "1/8 snap");
+        assertEquals(ppq / 4, tsm.snapTickToGrid(ppq / 4 - ppq / 20, MidiEditorModel.GridDivision.SIXTEENTH), "1/16 snap");
+
+        // 2. Import exact user format: | Cm Fm | G7 Cm Fm D7 | | NoChords |
+        MidiEditorModel.ChordSheetImportResult r = m.importChordSheet(
+                "| Cm Fm | G7 Cm Fm D7 | | NoChords |", 1,
+                MidiEditorModel.ChordFormat.TEXT_META, 0, true);
+        assertEquals(4, r.measuresParsed, "4 measures parsed");
+        assertEquals(7, r.chordsAdded, "7 chords added (incl. NoChords)");
+
+        List<MidiEditorModel.MidiEventItem> chs = m.getChordEvents();
+        assertEquals(7, chs.size(), "7 chord events in model");
+        assertEquals("Cm", MidiEditorModel.getChordText(chs.get(0)), "bar1 beat1 = Cm");
+        assertEquals(0L, chs.get(0).tick, "bar1 beat1 tick = 0");
+        assertEquals("Fm", MidiEditorModel.getChordText(chs.get(1)), "bar1 beat3 = Fm");
+        assertEquals(bar / 2, chs.get(1).tick, "bar1 beat3 tick = bar/2");
+        assertEquals("G7", MidiEditorModel.getChordText(chs.get(2)), "bar2 beat1 = G7");
+        assertEquals(bar, chs.get(2).tick, "bar2 beat1 tick = bar");
+        assertEquals("Cm", MidiEditorModel.getChordText(chs.get(3)), "bar2 beat2 = Cm");
+        assertEquals(bar + ppq, chs.get(3).tick, "bar2 beat2 tick");
+        assertEquals("Fm", MidiEditorModel.getChordText(chs.get(4)), "bar2 beat3 = Fm");
+        assertEquals(bar + 2 * ppq, chs.get(4).tick, "bar2 beat3 tick");
+        assertEquals("D7", MidiEditorModel.getChordText(chs.get(5)), "bar2 beat4 = D7");
+        assertEquals(bar + 3 * ppq, chs.get(5).tick, "bar2 beat4 tick");
+        // Bar 3 is empty
+        assertEquals("NoChords", MidiEditorModel.getChordText(chs.get(6)), "bar4 beat1 = NoChords");
+        assertEquals(bar * 3, chs.get(6).tick, "bar4 beat1 tick = 3*bar");
+
+        // 3. Export -> round-trip check
+        String exported = m.exportChordSheet(4);
+        assertEquals("| Cm Fm | G7 Cm Fm D7 |  | NoChords |", exported, "exported chord sheet matches bar format");
+
+        // 4. Round-trip serialization preserves NoChords & all chords
+        MidiEditorModel reparsed = MidiEditorModel.parse(m.toFileBytes());
+        assertEquals(7, reparsed.getChordEvents().size(), "all 7 chords incl. NoChords survive SMF round-trip");
+
+        // 5. Transpose leaves NoChords untouched
+        reparsed.transposeAllChords(2, false);
+        List<MidiEditorModel.MidiEventItem> tr = reparsed.getChordEvents();
+        assertEquals("Dm", MidiEditorModel.getChordText(tr.get(0)), "Cm +2 -> Dm");
+        assertEquals("NoChords", MidiEditorModel.getChordText(tr.get(6)), "NoChords untouched by transpose");
+
+        // 6. Skip-beat '-' placeholder round-trip: | C - - G7 |
+        MidiEditorModel mSkip = MidiEditorModel.parse(smf);
+        mSkip.importChordSheet("| C - - G7 |", 1, MidiEditorModel.ChordFormat.WORDBOX_SYSEX, 0, true);
+        List<MidiEditorModel.MidiEventItem> skipChs = mSkip.getChordEvents();
+        assertEquals(2, skipChs.size(), "2 chords with '-' skip placeholders");
+        assertEquals(0L, skipChs.get(0).tick, "C on beat 1 (tick 0)");
+        assertEquals(3 * ppq, skipChs.get(1).tick, "G7 on beat 4 (3*ppq)");
+        assertEquals("| C - - G7 |", mSkip.exportChordSheet(4), "skip-beat sheet round-trips");
+
+        // 7. 3/4 time signature support
+        byte[] smf34 = buildSmf(buildTrack(
+                metaEvent(0, 0x58, new byte[]{3, 2, 24, 8}),
+                endOfTrack(0)
+        ));
+        MidiEditorModel m34 = MidiEditorModel.parse(smf34);
+        m34.importChordSheet("| Am | E7 |", 1, MidiEditorModel.ChordFormat.TEXT_META, 0, true);
+        assertEquals(3 * ppq, m34.getChordEvents().get(1).tick, "bar2 in 3/4 starts at 3*ppq");
+
+        passed++;
+        System.out.println("PASS: testChordEditorGridAndBarSheetImportExport");
     }
 
     private static void deleteTree(Path dir) {
