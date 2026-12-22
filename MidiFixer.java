@@ -5694,7 +5694,8 @@ public final class MidiFixer {
     }
 
     private static boolean isSingleChordToken(String tok) {
-        if (tok.equalsIgnoreCase("N.C.") || tok.equalsIgnoreCase("NC")) {
+        if (tok.equalsIgnoreCase("N.C.") || tok.equalsIgnoreCase("NC")
+                || tok.equalsIgnoreCase("NoChords") || tok.equalsIgnoreCase("NoChord")) {
             return true;
         }
         return ENGLISH_CHORD.matcher(tok).matches() || ITALIAN_CHORD.matcher(tok).matches();
