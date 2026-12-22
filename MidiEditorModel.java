@@ -933,9 +933,14 @@ public final class MidiEditorModel {
     public enum GridDivision {
         WHOLE("1/1 (Misura)", 1),
         HALF("1/2", 2),
+        DOTTED_QUARTER("3/8 (Movimento 6/8, 9/8, 12/8)", 3),
+        HALF_TRIPLET("1/2T (Terzina 1/2)", 3),
         QUARTER("1/4 (Beat)", 4),
+        QUARTER_TRIPLET("1/4T (Terzina 1/4)", 6),
         EIGHTH("1/8", 8),
-        SIXTEENTH("1/16", 16);
+        EIGHTH_TRIPLET("1/8T (Terzina 1/8)", 12),
+        SIXTEENTH("1/16", 16),
+        SIXTEENTH_TRIPLET("1/16T (Terzina 1/16)", 24);
 
         public final String label;
         public final int denominator;
@@ -970,6 +975,10 @@ public final class MidiEditorModel {
 
         public long endTick() {
             return startTick + lengthTicks;
+        }
+
+        public boolean isCompoundMeter() {
+            return denominator == 8 && numerator >= 6 && (numerator % 3) == 0;
         }
     }
 
@@ -1094,25 +1103,35 @@ public final class MidiEditorModel {
             return list;
         }
 
-        public long gridStepTicks(GridDivision grid, MeasureInfo mi) {
+        public double gridStepTicksExact(GridDivision grid, MeasureInfo mi) {
             if (grid == null || grid == GridDivision.QUARTER) {
-                return Math.max(1L, (long) ppq);
+                return Math.max(1.0, (double) ppq);
             }
             switch (grid) {
-                case WHOLE: return (mi != null) ? mi.lengthTicks : Math.max(1L, ppq * 4L);
-                case HALF: return Math.max(1L, ppq * 2L);
-                case EIGHTH: return Math.max(1L, ppq / 2L);
-                case SIXTEENTH: return Math.max(1L, ppq / 4L);
-                default: return Math.max(1L, (long) ppq);
+                case WHOLE: return (mi != null) ? (double) mi.lengthTicks : Math.max(1.0, ppq * 4.0);
+                case HALF: return Math.max(1.0, ppq * 2.0);
+                case DOTTED_QUARTER: return Math.max(1.0, ppq * 1.5);
+                case HALF_TRIPLET: return Math.max(1.0, (ppq * 4.0) / 3.0);
+                case QUARTER_TRIPLET: return Math.max(1.0, (ppq * 2.0) / 3.0);
+                case EIGHTH: return Math.max(1.0, ppq / 2.0);
+                case EIGHTH_TRIPLET: return Math.max(1.0, ppq / 3.0);
+                case SIXTEENTH: return Math.max(1.0, ppq / 4.0);
+                case SIXTEENTH_TRIPLET: return Math.max(1.0, ppq / 6.0);
+                default: return Math.max(1.0, (double) ppq);
             }
+        }
+
+        public long gridStepTicks(GridDivision grid, MeasureInfo mi) {
+            return Math.max(1L, Math.round(gridStepTicksExact(grid, mi)));
         }
 
         public long snapTickToGrid(long tick, GridDivision grid) {
             long t = Math.max(0L, tick);
             MeasureInfo mi = getMeasureAtTick(t);
-            long step = gridStepTicks(grid, mi);
+            double step = gridStepTicksExact(grid, mi);
             long offset = t - mi.startTick;
-            long snappedOffset = Math.round((double) offset / (double) step) * step;
+            long slotIdx = Math.round((double) offset / step);
+            long snappedOffset = Math.round(slotIdx * step);
             if (snappedOffset >= mi.lengthTicks) {
                 return mi.endTick();
             }

@@ -1136,24 +1136,33 @@ public final class ChordEditorDialog extends JDialog {
                 if (mxEnd < clipL - 20) continue;
                 if (mx > clipR + 20) break;
 
-                // Snap subdivision lines inside measure
-                long step = timeSigMap.gridStepTicks(grid, mi);
-                if (step > 0 && step < mi.lengthTicks) {
+                // Snap subdivision lines inside measure (exact double step to avoid triplet drift)
+                double step = timeSigMap.gridStepTicksExact(grid, mi);
+                if (step > 0.0 && step < mi.lengthTicks) {
                     g.setColor(new Color(236, 239, 245));
-                    for (long t = mi.startTick + step; t < mi.endTick(); t += step) {
+                    for (int k = 1; k < 256; k++) {
+                        long t = mi.startTick + Math.round(k * step);
+                        if (t >= mi.endTick()) {
+                            break;
+                        }
                         int sx = tickToX(t);
                         g.drawLine(sx, RULER_HEIGHT, sx, h);
                     }
                 }
 
-                // Beat lines
+                // Beat lines (highlight every 3rd eighth in compound meters like 6/8, 9/8, 12/8)
                 g.setFont(beatFont);
+                boolean compound = mi.isCompoundMeter();
                 for (int b = 1; b < mi.numerator; b++) {
                     long bt = mi.startTick + b * mi.beatTicks;
+                    if (bt >= mi.endTick()) {
+                        break;
+                    }
                     int bx = tickToX(bt);
-                    g.setColor(new Color(220, 224, 232));
+                    boolean strongCompoundBeat = compound && (b % 3 == 0);
+                    g.setColor(strongCompoundBeat ? new Color(195, 202, 218) : new Color(220, 224, 232));
                     g.drawLine(bx, RULER_HEIGHT - 10, bx, h);
-                    g.setColor(new Color(120, 128, 140));
+                    g.setColor(strongCompoundBeat ? new Color(80, 90, 110) : new Color(120, 128, 140));
                     g.drawString(String.valueOf(b + 1), bx + 2, RULER_HEIGHT - 4);
                 }
 
