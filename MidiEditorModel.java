@@ -1171,12 +1171,6 @@ public final class MidiEditorModel {
      */
     public ChordSheetImportResult importChordSheet(String sheetText, int startMeasure,
             ChordFormat format, int targetTrack, boolean replaceExisting) {
-        if (replaceExisting) {
-            List<MidiEventItem> existing = getChordEvents();
-            for (int i = 0; i < existing.size(); i++) {
-                removeEvent(existing.get(i));
-            }
-        }
         if (sheetText == null || sheetText.trim().isEmpty()) {
             return new ChordSheetImportResult(0, 0);
         }
@@ -1199,6 +1193,15 @@ public final class MidiEditorModel {
                 rawMeasures.add(parts[pi]);
             }
         }
+        if (rawMeasures.isEmpty()) {
+            return new ChordSheetImportResult(0, 0);
+        }
+        if (replaceExisting) {
+            List<MidiEventItem> existing = getChordEvents();
+            for (int i = 0; i < existing.size(); i++) {
+                removeEvent(existing.get(i));
+            }
+        }
 
         TimeSigMap tsm = buildTimeSigMap();
         int mNum = Math.max(1, startMeasure);
@@ -1219,8 +1222,12 @@ public final class MidiEditorModel {
                 if (tok.isEmpty() || tok.equals("-") || tok.equals(".")) {
                     continue;
                 }
+                String decoded = tok.replace('_', ' ').trim();
+                if (decoded.isEmpty()) {
+                    continue;
+                }
                 long tick = mi.startTick + Math.round((mi.lengthTicks * (double) ti) / (double) n);
-                addChordEvent(trk, tick, tok, fmt);
+                addChordEvent(trk, tick, decoded, fmt);
                 added++;
             }
         }
@@ -1253,7 +1260,6 @@ public final class MidiEditorModel {
             bucket.add(ev);
         }
 
-        int[] candidateSlots = {1, 2, 3, 4, 6, 8, 12, 16};
         long tol = Math.max(2L, tsm.getPpq() / 48L);
         StringBuilder sb = new StringBuilder();
         for (int m = 1; m <= lastMeasure; m++) {
@@ -1269,10 +1275,33 @@ public final class MidiEditorModel {
                 continue;
             }
             MeasureInfo mi = tsm.getMeasure(m);
+            int[] candidateSlots = buildCandidateSlots(mi);
             String cellStr = formatMeasureChordsForSheet(mi, bucket, candidateSlots, tol);
             sb.append(" ").append(cellStr).append(" |");
         }
         return sb.toString();
+    }
+
+    private static int[] buildCandidateSlots(MeasureInfo mi) {
+        java.util.TreeSet<Integer> set = new java.util.TreeSet<Integer>();
+        int[] base = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 18, 24};
+        for (int i = 0; i < base.length; i++) {
+            set.add(Integer.valueOf(base[i]));
+        }
+        if (mi != null && mi.numerator > 0) {
+            for (int mult = 1; mult <= 4; mult++) {
+                int v = mi.numerator * mult;
+                if (v >= 1 && v <= 48) {
+                    set.add(Integer.valueOf(v));
+                }
+            }
+        }
+        int[] out = new int[set.size()];
+        int idx = 0;
+        for (Integer v : set) {
+            out[idx++] = v.intValue();
+        }
+        return out;
     }
 
     private static String formatMeasureChordsForSheet(MeasureInfo mi, List<MidiEventItem> bucket,
