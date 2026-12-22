@@ -2536,6 +2536,22 @@ public class MidiFixerTest {
         MidiEditorModel lateReparsed = MidiEditorModel.parse(late.toFileBytes());
         assertTrue(lateReparsed.getMaxTick() == 0x10000100L, "late absolute tick past 28-bit preserved without collapse");
 
+        // Note On / Note Off pairing & duration editing
+        MidiEditorModel noteModel = MidiEditorModel.parse(smf);
+        MidiEditorModel.MidiEventItem addedNote = noteModel.addNoteWithDuration(0, 1000L, 2, 61, 95, 360L);
+        java.util.Map<Long, MidiEditorModel.MidiEventItem> noteOffMap = noteModel.buildNoteOffMap();
+        assertEquals(360L, MidiEditorModel.getNoteDurationTicks(addedNote, noteOffMap),
+                "addNoteWithDuration pairs Note Off at tick+duration");
+        assertEquals("C#4, vel=95", addedNote.formatDataSummary(),
+                "Note summary shows note name C#4 without raw number");
+        MidiEditorModel.MidiEventItem pairedOff = noteOffMap.get(Long.valueOf(addedNote.id));
+        noteModel.updateNoteWithDuration(addedNote, pairedOff, 0, 1200L, 3, 64, 110, 480L);
+        java.util.Map<Long, MidiEditorModel.MidiEventItem> updatedMap = noteModel.buildNoteOffMap();
+        assertEquals(480L, MidiEditorModel.getNoteDurationTicks(addedNote, updatedMap),
+                "updateNoteWithDuration updates paired Note Off tick and channel/pitch");
+        assertEquals("E4, vel=110", addedNote.formatDataSummary(),
+                "updated note shows E4");
+
         passed++;
         System.out.println("PASS: testGenericMidiEditorModel");
     }

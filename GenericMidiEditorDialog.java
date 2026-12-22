@@ -16,6 +16,7 @@ import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
 import javax.swing.SpinnerNumberModel;
@@ -26,6 +27,7 @@ import javax.swing.event.DocumentListener;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.TableColumn;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -43,14 +45,15 @@ import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Finestra di Editor MIDI generico completo:
  * - Mixer Canali (1-16): strumento GM, volume CC 7, pan CC 10, reverb CC 91, chorus CC 93, trasposizione, mute/solo
  * - Tempo (BPM) e Metadati (FF 51, FF 58, FF 59, FF 03, FF 02, FF 06)
- * - Editor Accordi (Text, Lyric, %, WORDBOX: aggiunta, modifica, eliminazione, trasposizione, conversione formato)
  * - Lista Eventi MIDI completa con filtri, ricerca, aggiunta, modifica, duplicazione ed eliminazione
  * - Ascolto live con Mute/Solo e salvataggio in memoria tramite "Applica"
  */
@@ -83,6 +86,7 @@ public final class GenericMidiEditorDialog extends JDialog {
     private final JTable mixerTable = new JTable(mixerTableModel);
     private final JSpinner spGlobalTranspose = new JSpinner(new SpinnerNumberModel(0, -24, 24, 1));
     private final JCheckBox chkTransposeChordsToo = new JCheckBox("Includi accordi", true);
+    private final JCheckBox chkPreferFlats = new JCheckBox("Bemolli (b)", false);
 
     // Tab 2: Tempo & Metadata
     private final TempoTableModel tempoTableModel = new TempoTableModel();
@@ -91,19 +95,11 @@ public final class GenericMidiEditorDialog extends JDialog {
     private final MetaTableModel metaTableModel = new MetaTableModel();
     private final JTable metaTable = new JTable(metaTableModel);
 
-    // Tab 3: Chords
-    private final ChordTableModel chordTableModel = new ChordTableModel();
-    private final JTable chordTable = new JTable(chordTableModel);
-    private final JSpinner spChordTranspose = new JSpinner(new SpinnerNumberModel(0, -12, 12, 1));
-    private final JCheckBox chkPreferFlats = new JCheckBox("Bemolli (b)", false);
-    private final JComboBox<MidiEditorModel.ChordFormat> cmbChordTargetFmt =
-            new JComboBox<MidiEditorModel.ChordFormat>(MidiEditorModel.ChordFormat.values());
-
-    // Tab 4: Event List
+    // Tab 3: Event List
     private final JComboBox<String> cmbFilterTrack = new JComboBox<String>();
     private final JComboBox<String> cmbFilterChannel = new JComboBox<String>();
     private final JComboBox<String> cmbFilterKind = new JComboBox<String>(new String[]{
-            "Tutti i tipi", "Note (On/Off)", "Control Change (CC)", "Program Change",
+            "Tutti i tipi", "Note", "Control Change (CC)", "Program Change",
             "Tempo & Metadati", "Lyric & Text", "SysEx", "Pitch Bend / Aftertouch"
     });
     private final JTextField txtEventSearch = new JTextField(16);
@@ -169,11 +165,10 @@ public final class GenericMidiEditorDialog extends JDialog {
         topPanel.add(transport, BorderLayout.SOUTH);
         root.add(topPanel, BorderLayout.NORTH);
 
-        // Center: 4 tabs
+        // Center: 3 tabs
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Mixer Canali (1-16)", buildMixerTab());
         tabs.addTab("Tempo (BPM) & Metadati", buildTempoMetaTab());
-        tabs.addTab("Editor Accordi", buildChordsTab());
         tabs.addTab("Lista Eventi MIDI", buildEventListTab());
         root.add(tabs, BorderLayout.CENTER);
 
@@ -200,17 +195,9 @@ public final class GenericMidiEditorDialog extends JDialog {
         JPanel p = new JPanel(new BorderLayout(6, 6));
         p.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
 
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel bar1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         chkOnlyActiveChannels.addActionListener(e -> mixerTableModel.reload());
-        bar.add(chkOnlyActiveChannels);
-
-        bar.add(new JLabel(" | Trasponi brano (±):"));
-        spGlobalTranspose.setPreferredSize(new Dimension(58, 24));
-        bar.add(spGlobalTranspose);
-        bar.add(chkTransposeChordsToo);
-        JButton btnDoTranspose = new JButton("Trasponi");
-        btnDoTranspose.addActionListener(e -> transposeWholeSong());
-        bar.add(btnDoTranspose);
+        bar1.add(chkOnlyActiveChannels);
 
         JButton btnResetMute = new JButton("Reset Mute/Solo");
         btnResetMute.addActionListener(e -> {
@@ -221,13 +208,28 @@ public final class GenericMidiEditorDialog extends JDialog {
             mixerTableModel.fireTableDataChanged();
             restartPlaybackIfPlaying();
         });
-        bar.add(btnResetMute);
+        bar1.add(btnResetMute);
 
         JButton btnRemoveMuted = new JButton("Elimina canali mutati dal MIDI");
         btnRemoveMuted.setToolTipText("Rimuove permanentemente gli eventi dei canali in Mute (o non in Solo) dal MIDI");
         btnRemoveMuted.addActionListener(e -> removeMutedChannelsAction());
-        bar.add(btnRemoveMuted);
-        p.add(bar, BorderLayout.NORTH);
+        bar1.add(btnRemoveMuted);
+
+        JPanel bar2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        bar2.add(new JLabel("Trasponi brano (±):"));
+        spGlobalTranspose.setPreferredSize(new Dimension(58, 24));
+        bar2.add(spGlobalTranspose);
+        bar2.add(chkTransposeChordsToo);
+        bar2.add(chkPreferFlats);
+        chkTransposeChordsToo.addActionListener(e -> chkPreferFlats.setEnabled(chkTransposeChordsToo.isSelected()));
+        JButton btnDoTranspose = new JButton("Trasponi");
+        btnDoTranspose.addActionListener(e -> transposeWholeSong());
+        bar2.add(btnDoTranspose);
+
+        JPanel north = new JPanel(new BorderLayout(0, 2));
+        north.add(bar1, BorderLayout.NORTH);
+        north.add(bar2, BorderLayout.SOUTH);
+        p.add(north, BorderLayout.NORTH);
 
         mixerTable.setRowHeight(24);
         mixerTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
@@ -455,197 +457,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         restartPlaybackIfPlaying();
     }
 
-    // ==================== Tab 3: Chords Editor ====================
-
-    private JPanel buildChordsTab() {
-        JPanel p = new JPanel(new BorderLayout(6, 6));
-        p.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
-
-        JPanel bar1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        JButton btnAddChord = new JButton("+ Aggiungi accordo");
-        btnAddChord.addActionListener(e -> addOrEditChordDialog(null));
-        JButton btnEditChord = new JButton("Modifica");
-        btnEditChord.addActionListener(e -> {
-            int r = chordTable.getSelectedRow();
-            if (r >= 0) addOrEditChordDialog(chordTableModel.getItem(r));
-        });
-        JButton btnDelChord = new JButton("Elimina");
-        btnDelChord.addActionListener(e -> deleteSelectedChords());
-        JButton btnClearChords = new JButton("Rimuovi tutti");
-        btnClearChords.addActionListener(e -> {
-            List<MidiEditorModel.MidiEventItem> all = model.getChordEvents();
-            if (all.isEmpty()) return;
-            int c = JOptionPane.showConfirmDialog(this,
-                    "Eliminare tutti i " + all.size() + " accordi dal file MIDI?",
-                    "Rimuovi accordi", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (c == JOptionPane.YES_OPTION) {
-                for (int i = 0; i < all.size(); i++) {
-                    model.removeEvent(all.get(i));
-                }
-                markDirty("Rimossi " + all.size() + " accordi.");
-                refreshAllViews();
-            }
-        });
-        bar1.add(btnAddChord);
-        bar1.add(btnEditChord);
-        bar1.add(btnDelChord);
-        bar1.add(btnClearChords);
-
-        JPanel bar2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        bar2.add(new JLabel("Trasponi accordi (±):"));
-        spChordTranspose.setPreferredSize(new Dimension(56, 24));
-        bar2.add(spChordTranspose);
-        bar2.add(chkPreferFlats);
-        JButton btnTrChords = new JButton("Trasponi");
-        btnTrChords.addActionListener(e -> {
-            int semi = ((Number) spChordTranspose.getValue()).intValue();
-            if (semi == 0) return;
-            int n = model.transposeAllChords(semi, chkPreferFlats.isSelected());
-            spChordTranspose.setValue(0);
-            markDirty("Trasposti " + n + " accordi di " + (semi > 0 ? "+" : "") + semi + " semitoni.");
-            refreshAllViews();
-        });
-        bar2.add(btnTrChords);
-        bar2.add(new JLabel(" | Converti formato:"));
-        bar2.add(cmbChordTargetFmt);
-        JButton btnConvChords = new JButton("Converti tutti");
-        btnConvChords.addActionListener(e -> {
-            MidiEditorModel.ChordFormat fmt = (MidiEditorModel.ChordFormat) cmbChordTargetFmt.getSelectedItem();
-            if (fmt == null) return;
-            int n = model.convertAllChordsFormat(fmt);
-            markDirty("Convertiti " + n + " accordi in " + fmt.label + ".");
-            refreshAllViews();
-        });
-        bar2.add(btnConvChords);
-
-        JPanel north = new JPanel(new BorderLayout(0, 2));
-        north.add(bar1, BorderLayout.NORTH);
-        north.add(bar2, BorderLayout.SOUTH);
-        p.add(north, BorderLayout.NORTH);
-
-        chordTable.setRowHeight(23);
-        chordTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
-        chordTable.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2 && chordTable.getSelectedRow() >= 0) {
-                    addOrEditChordDialog(chordTableModel.getItem(chordTable.getSelectedRow()));
-                }
-            }
-        });
-        chordTable.addKeyListener(new KeyAdapter() {
-            @Override
-            public void keyPressed(KeyEvent e) {
-                if (e.getKeyCode() == KeyEvent.VK_DELETE) {
-                    deleteSelectedChords();
-                }
-            }
-        });
-        p.add(new JScrollPane(chordTable), BorderLayout.CENTER);
-        return p;
-    }
-
-    private void deleteSelectedChords() {
-        int[] rows = chordTable.getSelectedRows();
-        if (rows == null || rows.length == 0) {
-            return;
-        }
-        List<MidiEditorModel.MidiEventItem> toRemove = new ArrayList<MidiEditorModel.MidiEventItem>(rows.length);
-        for (int i = 0; i < rows.length; i++) {
-            toRemove.add(chordTableModel.getItem(rows[i]));
-        }
-        for (int i = 0; i < toRemove.size(); i++) {
-            model.removeEvent(toRemove.get(i));
-        }
-        markDirty("Eliminati " + toRemove.size() + " accordi.");
-        refreshAllViews();
-    }
-
-    private void addOrEditChordDialog(MidiEditorModel.MidiEventItem existing) {
-        JPanel form = new JPanel(new GridBagLayout());
-        GridBagConstraints g = new GridBagConstraints();
-        g.insets = new Insets(4, 4, 4, 4);
-        g.anchor = GridBagConstraints.WEST;
-        g.fill = GridBagConstraints.HORIZONTAL;
-
-        JSpinner spTrack = new JSpinner(new SpinnerNumberModel(
-                existing != null ? existing.trackIndex : 0, 0, Math.max(0, model.getTrackCount() - 1), 1));
-        JSpinner spTick = new JSpinner(new SpinnerNumberModel(
-                existing != null ? (long) existing.tick : getCurrentPlayheadTick(), 0L, MidiEditorModel.MAX_TICK, 120L));
-        JComboBox<MidiEditorModel.ChordFormat> cmbFmt =
-                new JComboBox<MidiEditorModel.ChordFormat>(MidiEditorModel.ChordFormat.values());
-        if (existing != null) {
-            cmbFmt.setSelectedItem(MidiEditorModel.getChordFormat(existing));
-        }
-
-        // Quick chord builder + free text field
-        JComboBox<String> cmbRoot = new JComboBox<String>(new String[]{
-                "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"
-        });
-        JComboBox<String> cmbQual = new JComboBox<String>(new String[]{
-                "", "m", "7", "maj7", "m7", "m7b5", "dim", "dim7", "aug", "sus2", "sus4", "7sus4", "6", "m6", "9", "add9"
-        });
-        JComboBox<String> cmbBass = new JComboBox<String>(new String[]{
-                "(nessuno)", "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"
-        });
-        JTextField txtChord = new JTextField(existing != null ? MidiEditorModel.getChordText(existing) : "C", 18);
-
-        Runnable syncFromBuilder = () -> {
-            String r = (String) cmbRoot.getSelectedItem();
-            String q = (String) cmbQual.getSelectedItem();
-            String b = (String) cmbBass.getSelectedItem();
-            String sym = (r != null ? r : "C") + (q != null ? q : "");
-            if (b != null && !"(nessuno)".equals(b)) {
-                sym += "/" + b;
-            }
-            txtChord.setText(sym);
-        };
-        cmbRoot.addActionListener(e -> syncFromBuilder.run());
-        cmbQual.addActionListener(e -> syncFromBuilder.run());
-        cmbBass.addActionListener(e -> syncFromBuilder.run());
-
-        g.gridx = 0; g.gridy = 0; form.add(new JLabel("Traccia:"), g);
-        g.gridx = 1; form.add(spTrack, g);
-        g.gridx = 0; g.gridy = 1; form.add(new JLabel("Tick:"), g);
-        g.gridx = 1; form.add(spTick, g);
-        g.gridx = 0; g.gridy = 2; form.add(new JLabel("Formato:"), g);
-        g.gridx = 1; form.add(cmbFmt, g);
-        g.gridx = 0; g.gridy = 3; form.add(new JLabel("Componi rapido:"), g);
-        JPanel builder = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        builder.add(cmbRoot);
-        builder.add(cmbQual);
-        builder.add(new JLabel("/"));
-        builder.add(cmbBass);
-        g.gridx = 1; form.add(builder, g);
-        g.gridx = 0; g.gridy = 4; form.add(new JLabel("Simbolo accordo:"), g);
-        g.gridx = 1; form.add(txtChord, g);
-
-        int res = JOptionPane.showConfirmDialog(this, form,
-                existing == null ? "Aggiungi accordo" : "Modifica accordo",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (res != JOptionPane.OK_OPTION) {
-            return;
-        }
-        String sym = txtChord.getText().trim();
-        if (sym.isEmpty()) {
-            return;
-        }
-        int trk = ((Number) spTrack.getValue()).intValue();
-        long tk = ((Number) spTick.getValue()).longValue();
-        MidiEditorModel.ChordFormat fmt = (MidiEditorModel.ChordFormat) cmbFmt.getSelectedItem();
-        if (existing == null) {
-            model.addChordEvent(trk, tk, sym, fmt);
-            markDirty("Aggiunto accordo " + sym + " a tick " + tk + ".");
-        } else {
-            existing.tick = MidiEditorModel.clampTick(tk);
-            MidiEditorModel.setChordEventData(existing, sym, fmt);
-            model.moveEventToTrack(existing, trk);
-            markDirty("Accordo aggiornato: " + sym + ".");
-        }
-        refreshAllViews();
-    }
-
-    // ==================== Tab 4: Full Event List ====================
+    // ==================== Tab 3: Full Event List ====================
 
     private JPanel buildEventListTab() {
         JPanel p = new JPanel(new BorderLayout(6, 6));
@@ -678,14 +490,15 @@ public final class GenericMidiEditorDialog extends JDialog {
 
         eventTable.setRowHeight(21);
         eventTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
-        eventTable.getColumnModel().getColumn(0).setPreferredWidth(50);
-        eventTable.getColumnModel().getColumn(1).setPreferredWidth(55);
-        eventTable.getColumnModel().getColumn(2).setPreferredWidth(70);
-        eventTable.getColumnModel().getColumn(3).setPreferredWidth(75);
-        eventTable.getColumnModel().getColumn(4).setPreferredWidth(80);
-        eventTable.getColumnModel().getColumn(5).setPreferredWidth(55);
-        eventTable.getColumnModel().getColumn(6).setPreferredWidth(180);
-        eventTable.getColumnModel().getColumn(7).setPreferredWidth(320);
+        eventTable.getColumnModel().getColumn(0).setPreferredWidth(46);
+        eventTable.getColumnModel().getColumn(1).setPreferredWidth(46);
+        eventTable.getColumnModel().getColumn(2).setPreferredWidth(66);
+        eventTable.getColumnModel().getColumn(3).setPreferredWidth(74);
+        eventTable.getColumnModel().getColumn(4).setPreferredWidth(72);
+        eventTable.getColumnModel().getColumn(5).setPreferredWidth(80);
+        eventTable.getColumnModel().getColumn(6).setPreferredWidth(46);
+        eventTable.getColumnModel().getColumn(7).setPreferredWidth(170);
+        eventTable.getColumnModel().getColumn(8).setPreferredWidth(300);
 
         eventTable.addMouseListener(new MouseAdapter() {
             @Override
@@ -738,6 +551,14 @@ public final class GenericMidiEditorDialog extends JDialog {
             MidiEditorModel.MidiEventItem copy = src.copy(model.allocateEventId());
             copy.orderHint = model.allocateOrderHint();
             model.addEvent(copy);
+            if (src.getKind() == MidiEditorModel.EventKind.NOTE_ON) {
+                MidiEditorModel.MidiEventItem pairedOff = eventTableModel.getPairedNoteOff(src);
+                if (pairedOff != null) {
+                    MidiEditorModel.MidiEventItem offCopy = pairedOff.copy(model.allocateEventId());
+                    offCopy.orderHint = model.allocateOrderHint();
+                    model.addEvent(offCopy);
+                }
+            }
         }
         markDirty("Duplicati " + rows.length + " eventi.");
         refreshAllViews();
@@ -748,25 +569,111 @@ public final class GenericMidiEditorDialog extends JDialog {
         if (rows == null || rows.length == 0) {
             return;
         }
-        List<MidiEditorModel.MidiEventItem> toRemove = new ArrayList<MidiEditorModel.MidiEventItem>(rows.length);
+        List<MidiEditorModel.MidiEventItem> toRemove = new ArrayList<MidiEditorModel.MidiEventItem>(rows.length * 2);
         for (int i = 0; i < rows.length; i++) {
-            toRemove.add(eventTableModel.getItem(rows[i]));
+            MidiEditorModel.MidiEventItem ev = eventTableModel.getItem(rows[i]);
+            toRemove.add(ev);
+            if (ev.getKind() == MidiEditorModel.EventKind.NOTE_ON) {
+                MidiEditorModel.MidiEventItem pairedOff = eventTableModel.getPairedNoteOff(ev);
+                if (pairedOff != null) {
+                    toRemove.add(pairedOff);
+                }
+            }
         }
         for (int i = 0; i < toRemove.size(); i++) {
             model.removeEvent(toRemove.get(i));
         }
-        markDirty("Eliminati " + toRemove.size() + " eventi MIDI.");
+        markDirty("Eliminati " + rows.length + " eventi MIDI.");
         refreshAllViews();
         restartPlaybackIfPlaying();
     }
 
+    private static String[] buildNoteNameChoices() {
+        String[] names = new String[128];
+        for (int i = 0; i < 128; i++) {
+            names[i] = MidiEditorModel.formatNoteName(i);
+        }
+        return names;
+    }
+
+    private static String[] buildCcChoices() {
+        String[] items = new String[128];
+        for (int i = 0; i < 128; i++) {
+            String name = MidiEditorModel.ccName(i);
+            items[i] = name.startsWith("CC #") ? name : ("CC " + i + " - " + name);
+        }
+        return items;
+    }
+
+    private static String[] buildProgramChoices(boolean drumChannel) {
+        String[] items = new String[128];
+        for (int i = 0; i < 128; i++) {
+            if (drumChannel) {
+                items[i] = i + " - Drum Kit #" + i;
+            } else {
+                String gm = (i < MidiEditorModel.GM_INSTRUMENTS.length) ? MidiEditorModel.GM_INSTRUMENTS[i] : ("Program " + i);
+                items[i] = i + " - " + gm;
+            }
+        }
+        return items;
+    }
+
+    private static void syncSliderAndSpinner(JSlider slider, JSpinner spinner) {
+        final boolean[] syncing = {false};
+        slider.addChangeListener(e -> {
+            if (syncing[0]) return;
+            syncing[0] = true;
+            try {
+                spinner.setValue(Integer.valueOf(slider.getValue()));
+            } finally {
+                syncing[0] = false;
+            }
+        });
+        spinner.addChangeListener(e -> {
+            if (syncing[0]) return;
+            syncing[0] = true;
+            try {
+                slider.setValue(((Number) spinner.getValue()).intValue());
+            } finally {
+                syncing[0] = false;
+            }
+        });
+    }
+
+    private static String formatHexPreview(String hexText) {
+        try {
+            byte[] bytes = MidiEditorModel.parseHexBytes(hexText);
+            StringBuilder ascii = new StringBuilder();
+            int lim = Math.min(bytes.length, 40);
+            for (int i = 0; i < lim; i++) {
+                int b = bytes[i] & 0xFF;
+                ascii.append((b >= 32 && b <= 126) ? (char) b : '.');
+            }
+            if (bytes.length > lim) {
+                ascii.append("...");
+            }
+            return bytes.length + " byte | ASCII: " + ascii.toString();
+        } catch (Exception ex) {
+            return "Hex non valido: " + ex.getMessage();
+        }
+    }
+
     private void openEventEditorDialog(MidiEditorModel.MidiEventItem existing, int preferredStatus) {
         String[] typeOptions = {
-            "Note On (0x90)", "Note Off (0x80)", "Control Change (0xB0)",
-            "Program Change (0xC0)", "Pitch Bend (0xE0)", "Channel Aftertouch (0xD0)",
-            "Poly Aftertouch (0xA0)", "Meta: Lyric (FF 05)", "Meta: Text (FF 01)",
-            "Meta: Track Name (FF 03)", "Meta: Copyright (FF 02)", "Meta: Marker (FF 06)",
-            "Meta: Set Tempo BPM (FF 51)", "Meta: Generico (hex)", "SysEx (F0 ... F7 hex)"
+            "Nota (Note On + Durata)",   // 0
+            "Control Change (CC)",       // 1
+            "Program Change (PC)",       // 2
+            "Pitch Bend",                // 3
+            "Channel Aftertouch",        // 4
+            "Poly Aftertouch",           // 5
+            "Meta: Lyric (FF 05)",       // 6
+            "Meta: Text (FF 01)",        // 7
+            "Meta: Track Name (FF 03)",  // 8
+            "Meta: Copyright (FF 02)",   // 9
+            "Meta: Marker (FF 06)",      // 10
+            "Meta: Set Tempo BPM (FF 51)", // 11
+            "Meta: Generico (hex)",      // 12
+            "SysEx (F0 ... F7)"          // 13
         };
         JComboBox<String> cmbType = new JComboBox<String>(typeOptions);
         JSpinner spTrack = new JSpinner(new SpinnerNumberModel(
@@ -775,109 +682,338 @@ public final class GenericMidiEditorDialog extends JDialog {
                 existing != null ? (long) existing.tick : getCurrentPlayheadTick(), 0L, MidiEditorModel.MAX_TICK, 120L));
         JSpinner spCh = new JSpinner(new SpinnerNumberModel(
                 existing != null && existing.isChannelEvent() ? existing.getChannel() + 1 : 1, 1, 16, 1));
-        JSpinner spData1 = new JSpinner(new SpinnerNumberModel(
-                existing != null ? existing.data1 : 60, 0, 127, 1));
-        JSpinner spData2 = new JSpinner(new SpinnerNumberModel(
-                existing != null ? existing.data2 : 100, 0, 127, 1));
+
+        MidiEditorModel.MidiEventItem existingPairedOff =
+                (existing != null && existing.getKind() == MidiEditorModel.EventKind.NOTE_ON)
+                        ? eventTableModel.getPairedNoteOff(existing) : null;
+        int ppq = Math.max(1, model.getDivision());
+        long initDur = (existingPairedOff != null)
+                ? Math.max(0L, existingPairedOff.tick - existing.tick)
+                : (long) ppq;
+
+        // --- Card 0: Note editor (note names C-1..G9, velocity slider+spinner, duration in ticks + presets) ---
+        JComboBox<String> cmbNote = new JComboBox<String>(buildNoteNameChoices());
+        cmbNote.setSelectedIndex(existing != null && existing.isChannelEvent() ? MidiEditorModel.clamp7(existing.data1) : 60);
+        int initVel = (existing != null && existing.getKind() == MidiEditorModel.EventKind.NOTE_ON)
+                ? Math.max(1, MidiEditorModel.clamp7(existing.data2)) : 100;
+        JSlider slNoteVel = new JSlider(1, 127, initVel);
+        JSpinner spNoteVel = new JSpinner(new SpinnerNumberModel(initVel, 1, 127, 1));
+        syncSliderAndSpinner(slNoteVel, spNoteVel);
+        JSpinner spNoteDur = new JSpinner(new SpinnerNumberModel(initDur, 0L, MidiEditorModel.MAX_TICK, (long) Math.max(1, ppq / 4)));
+
+        JPanel noteCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; noteCard.add(new JLabel("Nota:"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; noteCard.add(cmbNote, cg);
+            cg.gridx = 0; cg.gridy = 1; cg.weightx = 0.0; noteCard.add(new JLabel("Velocity (1-127):"), cg);
+            JPanel velRow = new JPanel(new BorderLayout(6, 0));
+            velRow.add(slNoteVel, BorderLayout.CENTER);
+            velRow.add(spNoteVel, BorderLayout.EAST);
+            cg.gridx = 1; cg.weightx = 1.0; noteCard.add(velRow, cg);
+            cg.gridx = 0; cg.gridy = 2; cg.weightx = 0.0; noteCard.add(new JLabel("Durata (ticks):"), cg);
+            JPanel durRow = new JPanel(new BorderLayout(6, 4));
+            durRow.add(spNoteDur, BorderLayout.NORTH);
+            JPanel durPresets = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+            String[] dLbls = {"1/16", "1/8", "1/4", "1/2", "1/1"};
+            long[] dVals = {Math.max(1L, ppq / 4L), Math.max(1L, ppq / 2L), (long) ppq, ppq * 2L, ppq * 4L};
+            for (int di = 0; di < dLbls.length; di++) {
+                final long dv = dVals[di];
+                JButton b = new JButton(dLbls[di]);
+                b.setMargin(new Insets(1, 6, 1, 6));
+                b.addActionListener(e -> spNoteDur.setValue(Long.valueOf(dv)));
+                durPresets.add(b);
+            }
+            durRow.add(durPresets, BorderLayout.SOUTH);
+            cg.gridx = 1; cg.weightx = 1.0; noteCard.add(durRow, cg);
+        }
+
+        // --- Card 1: Control Change (named CC combo + value slider/spinner) ---
+        JComboBox<String> cmbCc = new JComboBox<String>(buildCcChoices());
+        cmbCc.setSelectedIndex(existing != null && (existing.status & 0xF0) == 0xB0 ? MidiEditorModel.clamp7(existing.data1) : 7);
+        int initCcVal = (existing != null && (existing.status & 0xF0) == 0xB0) ? MidiEditorModel.clamp7(existing.data2) : 100;
+        JSlider slCcVal = new JSlider(0, 127, initCcVal);
+        JSpinner spCcVal = new JSpinner(new SpinnerNumberModel(initCcVal, 0, 127, 1));
+        syncSliderAndSpinner(slCcVal, spCcVal);
+        JPanel ccCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; ccCard.add(new JLabel("Controller (CC):"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; ccCard.add(cmbCc, cg);
+            cg.gridx = 0; cg.gridy = 1; cg.weightx = 0.0; ccCard.add(new JLabel("Valore (0-127):"), cg);
+            JPanel valRow = new JPanel(new BorderLayout(6, 0));
+            valRow.add(slCcVal, BorderLayout.CENTER);
+            valRow.add(spCcVal, BorderLayout.EAST);
+            cg.gridx = 1; cg.weightx = 1.0; ccCard.add(valRow, cg);
+        }
+
+        // --- Card 2: Program Change (GM Instrument / Drum Kit combo) ---
+        boolean initDrum = (existing != null && existing.isChannelEvent() && existing.getChannel() == 9);
+        JComboBox<String> cmbPc = new JComboBox<String>(buildProgramChoices(initDrum));
+        cmbPc.setSelectedIndex(existing != null && (existing.status & 0xF0) == 0xC0 ? MidiEditorModel.clamp7(existing.data1) : 0);
+        spCh.addChangeListener(e -> {
+            boolean drum = (((Number) spCh.getValue()).intValue() == 10);
+            int sel = Math.max(0, cmbPc.getSelectedIndex());
+            String[] items = buildProgramChoices(drum);
+            cmbPc.removeAllItems();
+            for (int i = 0; i < items.length; i++) {
+                cmbPc.addItem(items[i]);
+            }
+            cmbPc.setSelectedIndex(sel);
+        });
+        JPanel pcCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; pcCard.add(new JLabel("Strumento / Program:"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; pcCard.add(cmbPc, cg);
+        }
+
+        // --- Card 3: Pitch Bend (-8192..+8191) ---
+        int initBend = 0;
+        if (existing != null && (existing.status & 0xF0) == 0xE0) {
+            initBend = (((existing.data2 & 0x7F) << 7) | (existing.data1 & 0x7F)) - 8192;
+        }
+        JSlider slBend = new JSlider(-8192, 8191, initBend);
+        JSpinner spBend = new JSpinner(new SpinnerNumberModel(initBend, -8192, 8191, 64));
+        syncSliderAndSpinner(slBend, spBend);
+        JButton btnBendCenter = new JButton("Centro (0)");
+        btnBendCenter.addActionListener(e -> spBend.setValue(Integer.valueOf(0)));
+        JPanel bendCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; bendCard.add(new JLabel("Pitch Bend:"), cg);
+            JPanel bRow = new JPanel(new BorderLayout(6, 0));
+            bRow.add(slBend, BorderLayout.CENTER);
+            bRow.add(spBend, BorderLayout.EAST);
+            cg.gridx = 1; cg.weightx = 1.0; bendCard.add(bRow, cg);
+            cg.gridx = 1; cg.gridy = 1; cg.fill = GridBagConstraints.NONE; bendCard.add(btnBendCenter, cg);
+        }
+
+        // --- Card 4: Channel Aftertouch ---
+        int initChAt = (existing != null && (existing.status & 0xF0) == 0xD0) ? MidiEditorModel.clamp7(existing.data1) : 64;
+        JSlider slChAt = new JSlider(0, 127, initChAt);
+        JSpinner spChAt = new JSpinner(new SpinnerNumberModel(initChAt, 0, 127, 1));
+        syncSliderAndSpinner(slChAt, spChAt);
+        JPanel chAtCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; chAtCard.add(new JLabel("Pressione (0-127):"), cg);
+            JPanel aRow = new JPanel(new BorderLayout(6, 0));
+            aRow.add(slChAt, BorderLayout.CENTER);
+            aRow.add(spChAt, BorderLayout.EAST);
+            cg.gridx = 1; cg.weightx = 1.0; chAtCard.add(aRow, cg);
+        }
+
+        // --- Card 5: Poly Aftertouch (Note name + Pressure) ---
+        JComboBox<String> cmbPolyNote = new JComboBox<String>(buildNoteNameChoices());
+        cmbPolyNote.setSelectedIndex(existing != null && (existing.status & 0xF0) == 0xA0 ? MidiEditorModel.clamp7(existing.data1) : 60);
+        int initPolyPr = (existing != null && (existing.status & 0xF0) == 0xA0) ? MidiEditorModel.clamp7(existing.data2) : 64;
+        JSlider slPolyPr = new JSlider(0, 127, initPolyPr);
+        JSpinner spPolyPr = new JSpinner(new SpinnerNumberModel(initPolyPr, 0, 127, 1));
+        syncSliderAndSpinner(slPolyPr, spPolyPr);
+        JPanel polyAtCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; polyAtCard.add(new JLabel("Nota:"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; polyAtCard.add(cmbPolyNote, cg);
+            cg.gridx = 0; cg.gridy = 1; cg.weightx = 0.0; polyAtCard.add(new JLabel("Pressione (0-127):"), cg);
+            JPanel pRow = new JPanel(new BorderLayout(6, 0));
+            pRow.add(slPolyPr, BorderLayout.CENTER);
+            pRow.add(spPolyPr, BorderLayout.EAST);
+            cg.gridx = 1; cg.weightx = 1.0; polyAtCard.add(pRow, cg);
+        }
+
+        // --- Card 6: Text Meta (Lyric / Text / Track Name / Copyright / Marker) ---
+        JTextField txtMetaText = new JTextField(28);
+        String initialTextPayloadDisplay = null;
+        JPanel textMetaCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; textMetaCard.add(new JLabel("Testo:"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; textMetaCard.add(txtMetaText, cg);
+        }
+
+        // --- Card 7: Tempo BPM ---
+        double initBpm = (existing != null && existing.status == 0xFF && existing.metaType == 0x51)
+                ? existing.getTempoBpm() : 120.0;
+        JSpinner spMetaBpm = new JSpinner(new SpinnerNumberModel(
+                Math.max(20.0, Math.min(300.0, initBpm)), 20.0, 300.0, 0.5));
+        JPanel tempoCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; tempoCard.add(new JLabel("Tempo (BPM):"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; tempoCard.add(spMetaBpm, cg);
+        }
+
+        // --- Card 8: Generic Meta (Meta type + multi-line Hex) ---
         JSpinner spMetaType = new JSpinner(new SpinnerNumberModel(
                 existing != null && existing.status == 0xFF ? existing.metaType : 0x01, 0, 127, 1));
-        JTextField txtPayload = new JTextField(26);
-        String initialTextPayloadDisplay = null;
+        JTextArea txtMetaHex = new JTextArea(4, 38);
+        txtMetaHex.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        txtMetaHex.setLineWrap(true);
+        txtMetaHex.setWrapStyleWord(true);
+        JPanel genericMetaCard = new JPanel(new GridBagLayout());
+        {
+            GridBagConstraints cg = new GridBagConstraints();
+            cg.insets = new Insets(4, 4, 4, 4);
+            cg.anchor = GridBagConstraints.WEST;
+            cg.fill = GridBagConstraints.HORIZONTAL;
+            cg.gridx = 0; cg.gridy = 0; genericMetaCard.add(new JLabel("Meta Type (0-127):"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; genericMetaCard.add(spMetaType, cg);
+            cg.gridx = 0; cg.gridy = 1; cg.weightx = 0.0; cg.anchor = GridBagConstraints.NORTHWEST;
+            genericMetaCard.add(new JLabel("Dati Hex:"), cg);
+            cg.gridx = 1; cg.weightx = 1.0; cg.fill = GridBagConstraints.BOTH;
+            genericMetaCard.add(new JScrollPane(txtMetaHex), cg);
+        }
+
+        // --- Card 9: SysEx (Multi-line Hex editor + live byte count & ASCII preview) ---
+        JTextArea txtSysExHex = new JTextArea(5, 40);
+        txtSysExHex.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        txtSysExHex.setLineWrap(true);
+        txtSysExHex.setWrapStyleWord(true);
+        JLabel lblSysExPreview = new JLabel("0 byte");
+        lblSysExPreview.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        lblSysExPreview.setForeground(new Color(70, 90, 120));
+        txtSysExHex.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { lblSysExPreview.setText(formatHexPreview(txtSysExHex.getText())); }
+            @Override public void removeUpdate(DocumentEvent e) { lblSysExPreview.setText(formatHexPreview(txtSysExHex.getText())); }
+            @Override public void changedUpdate(DocumentEvent e) { lblSysExPreview.setText(formatHexPreview(txtSysExHex.getText())); }
+        });
+        JPanel sysExCard = new JPanel(new BorderLayout(4, 4));
+        sysExCard.add(new JLabel("Dati SysEx Hex (es. 00 20 24 00 ... F7):"), BorderLayout.NORTH);
+        sysExCard.add(new JScrollPane(txtSysExHex), BorderLayout.CENTER);
+        sysExCard.add(lblSysExPreview, BorderLayout.SOUTH);
 
         if (existing != null) {
             if (existing.status == 0xFF) {
                 switch (existing.metaType) {
                     case 0x05:
-                        cmbType.setSelectedIndex(7);
+                        cmbType.setSelectedIndex(6);
                         initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
-                        txtPayload.setText(initialTextPayloadDisplay);
+                        txtMetaText.setText(initialTextPayloadDisplay);
                         break;
                     case 0x01:
-                        cmbType.setSelectedIndex(8);
+                        cmbType.setSelectedIndex(7);
                         initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
-                        txtPayload.setText(initialTextPayloadDisplay);
+                        txtMetaText.setText(initialTextPayloadDisplay);
                         break;
                     case 0x03:
-                        cmbType.setSelectedIndex(9);
+                        cmbType.setSelectedIndex(8);
                         initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
-                        txtPayload.setText(initialTextPayloadDisplay);
+                        txtMetaText.setText(initialTextPayloadDisplay);
                         break;
                     case 0x02:
-                        cmbType.setSelectedIndex(10);
+                        cmbType.setSelectedIndex(9);
                         initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
-                        txtPayload.setText(initialTextPayloadDisplay);
+                        txtMetaText.setText(initialTextPayloadDisplay);
                         break;
                     case 0x06:
-                        cmbType.setSelectedIndex(11);
+                        cmbType.setSelectedIndex(10);
                         initialTextPayloadDisplay = escapeCrLfForField(existing.payload);
-                        txtPayload.setText(initialTextPayloadDisplay);
+                        txtMetaText.setText(initialTextPayloadDisplay);
                         break;
-                    case 0x51: cmbType.setSelectedIndex(12); txtPayload.setText(String.format(Locale.US, "%.2f", existing.getTempoBpm())); break;
-                    default: cmbType.setSelectedIndex(13); txtPayload.setText(MidiEditorModel.bytesToHex(existing.payload, 0)); break;
+                    case 0x51:
+                        cmbType.setSelectedIndex(11);
+                        break;
+                    default:
+                        cmbType.setSelectedIndex(12);
+                        txtMetaHex.setText(MidiEditorModel.bytesToHex(existing.payload, 0));
+                        break;
                 }
             } else if (existing.status == 0xF0 || existing.status == 0xF7) {
-                cmbType.setSelectedIndex(14);
-                txtPayload.setText(MidiEditorModel.bytesToHex(existing.payload, 0));
+                cmbType.setSelectedIndex(13);
+                txtSysExHex.setText(MidiEditorModel.bytesToHex(existing.payload, 0));
+                lblSysExPreview.setText(formatHexPreview(txtSysExHex.getText()));
             } else {
                 int hi = existing.status & 0xF0;
-                if (hi == 0x90) cmbType.setSelectedIndex(0);
-                else if (hi == 0x80) cmbType.setSelectedIndex(1);
-                else if (hi == 0xB0) cmbType.setSelectedIndex(2);
-                else if (hi == 0xC0) cmbType.setSelectedIndex(3);
-                else if (hi == 0xE0) cmbType.setSelectedIndex(4);
-                else if (hi == 0xD0) cmbType.setSelectedIndex(5);
-                else if (hi == 0xA0) cmbType.setSelectedIndex(6);
+                if (hi == 0x90 || hi == 0x80) cmbType.setSelectedIndex(0);
+                else if (hi == 0xB0) cmbType.setSelectedIndex(1);
+                else if (hi == 0xC0) cmbType.setSelectedIndex(2);
+                else if (hi == 0xE0) cmbType.setSelectedIndex(3);
+                else if (hi == 0xD0) cmbType.setSelectedIndex(4);
+                else if (hi == 0xA0) cmbType.setSelectedIndex(5);
             }
         } else if (preferredStatus == 0xFF) {
-            cmbType.setSelectedIndex(9); // Track Name
+            cmbType.setSelectedIndex(8); // Track Name
         }
 
-        JLabel lblD1 = new JLabel("Data 1 (Nota / CC / PC):");
-        JLabel lblD2 = new JLabel("Data 2 (Vel / Valore):");
-        JLabel lblMeta = new JLabel("Meta Type (0-127):");
-        JLabel lblPay = new JLabel("Testo / BPM / Hex:");
+        CardLayout cardLayout = new CardLayout();
+        JPanel cardPanel = new JPanel(cardLayout);
+        cardPanel.setBorder(BorderFactory.createTitledBorder("Dettagli evento"));
+        cardPanel.add(noteCard, "NOTE");
+        cardPanel.add(ccCard, "CC");
+        cardPanel.add(pcCard, "PC");
+        cardPanel.add(bendCard, "BEND");
+        cardPanel.add(chAtCard, "CH_AT");
+        cardPanel.add(polyAtCard, "POLY_AT");
+        cardPanel.add(textMetaCard, "TEXT");
+        cardPanel.add(tempoCard, "TEMPO");
+        cardPanel.add(genericMetaCard, "META_HEX");
+        cardPanel.add(sysExCard, "SYSEX");
 
-        Runnable updateFields = () -> {
+        JLabel lblCh = new JLabel("Canale (1-16):");
+        Runnable updateCard = () -> {
             int idx = cmbType.getSelectedIndex();
-            boolean isChan = idx <= 6;
-            boolean hasD2 = (idx == 0 || idx == 1 || idx == 2 || idx == 4 || idx == 6);
-            boolean isGenericMeta = (idx == 13);
-            boolean hasPayload = idx >= 7;
-            spCh.setEnabled(isChan);
-            spData1.setEnabled(isChan);
-            spData2.setEnabled(hasD2);
-            spMetaType.setEnabled(isGenericMeta);
-            txtPayload.setEnabled(hasPayload);
-            if (idx == 12) lblPay.setText("BPM (20-300):");
-            else if (idx == 13 || idx == 14) lblPay.setText("Byte Hex (es. 00 20 24 ... F7):");
-            else lblPay.setText("Testo:");
+            boolean isChan = idx <= 5;
+            lblCh.setVisible(isChan);
+            spCh.setVisible(isChan);
+            if (idx == 0) cardLayout.show(cardPanel, "NOTE");
+            else if (idx == 1) cardLayout.show(cardPanel, "CC");
+            else if (idx == 2) cardLayout.show(cardPanel, "PC");
+            else if (idx == 3) cardLayout.show(cardPanel, "BEND");
+            else if (idx == 4) cardLayout.show(cardPanel, "CH_AT");
+            else if (idx == 5) cardLayout.show(cardPanel, "POLY_AT");
+            else if (idx <= 10) cardLayout.show(cardPanel, "TEXT");
+            else if (idx == 11) cardLayout.show(cardPanel, "TEMPO");
+            else if (idx == 12) cardLayout.show(cardPanel, "META_HEX");
+            else cardLayout.show(cardPanel, "SYSEX");
         };
-        cmbType.addActionListener(e -> updateFields.run());
-        updateFields.run();
+        cmbType.addActionListener(e -> updateCard.run());
+        updateCard.run();
 
-        JPanel form = new JPanel(new GridBagLayout());
+        JPanel header = new JPanel(new GridBagLayout());
         GridBagConstraints g = new GridBagConstraints();
         g.insets = new Insets(4, 4, 4, 4);
         g.anchor = GridBagConstraints.WEST;
         g.fill = GridBagConstraints.HORIZONTAL;
 
         int row = 0;
-        g.gridx = 0; g.gridy = row; form.add(new JLabel("Tipo evento:"), g);
-        g.gridx = 1; form.add(cmbType, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(new JLabel("Traccia:"), g);
-        g.gridx = 1; form.add(spTrack, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(new JLabel("Tick:"), g);
-        g.gridx = 1; form.add(spTick, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(new JLabel("Canale (1-16):"), g);
-        g.gridx = 1; form.add(spCh, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(lblD1, g);
-        g.gridx = 1; form.add(spData1, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(lblD2, g);
-        g.gridx = 1; form.add(spData2, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(lblMeta, g);
-        g.gridx = 1; form.add(spMetaType, g); row++;
-        g.gridx = 0; g.gridy = row; form.add(lblPay, g);
-        g.gridx = 1; form.add(txtPayload, g);
+        g.gridx = 0; g.gridy = row; header.add(new JLabel("Tipo evento:"), g);
+        g.gridx = 1; g.weightx = 1.0; header.add(cmbType, g); row++;
+        g.gridx = 0; g.gridy = row; g.weightx = 0.0; header.add(new JLabel("Traccia:"), g);
+        g.gridx = 1; g.weightx = 1.0; header.add(spTrack, g); row++;
+        g.gridx = 0; g.gridy = row; g.weightx = 0.0; header.add(new JLabel("Tick:"), g);
+        g.gridx = 1; g.weightx = 1.0; header.add(spTick, g); row++;
+        g.gridx = 0; g.gridy = row; g.weightx = 0.0; header.add(lblCh, g);
+        g.gridx = 1; g.weightx = 1.0; header.add(spCh, g);
+
+        JPanel form = new JPanel(new BorderLayout(6, 8));
+        form.add(header, BorderLayout.NORTH);
+        form.add(cardPanel, BorderLayout.CENTER);
 
         int res = JOptionPane.showConfirmDialog(this, form,
                 existing == null ? "Aggiungi evento MIDI" : "Modifica evento MIDI",
@@ -890,45 +1026,74 @@ public final class GenericMidiEditorDialog extends JDialog {
             int trk = ((Number) spTrack.getValue()).intValue();
             long tk = MidiEditorModel.clampTick(((Number) spTick.getValue()).longValue());
             int ch = (((Number) spCh.getValue()).intValue() - 1) & 0x0F;
-            int d1 = MidiEditorModel.clamp7(((Number) spData1.getValue()).intValue());
-            int d2 = MidiEditorModel.clamp7(((Number) spData2.getValue()).intValue());
+
+            if (idx == 0) {
+                int pitch = MidiEditorModel.clamp7(cmbNote.getSelectedIndex());
+                int vel = Math.max(1, MidiEditorModel.clamp7(((Number) spNoteVel.getValue()).intValue()));
+                long dur = Math.max(0L, ((Number) spNoteDur.getValue()).longValue());
+                if (existing == null) {
+                    model.addNoteWithDuration(trk, tk, ch, pitch, vel, dur);
+                    markDirty("Aggiunta nota " + MidiEditorModel.formatNoteName(pitch) + " (" + dur + " tick).");
+                } else {
+                    model.updateNoteWithDuration(existing, existingPairedOff, trk, tk, ch, pitch, vel, dur);
+                    markDirty("Aggiornata nota " + MidiEditorModel.formatNoteName(pitch) + " (" + dur + " tick).");
+                }
+                refreshAllViews();
+                restartPlaybackIfPlaying();
+                return;
+            }
 
             MidiEditorModel.MidiEventItem staged = new MidiEditorModel.MidiEventItem();
             staged.tick = tk;
-            if (idx <= 6) {
-                int[] baseStatus = {0x90, 0x80, 0xB0, 0xC0, 0xE0, 0xD0, 0xA0};
-                staged.status = baseStatus[idx] | ch;
-                staged.metaType = 0;
-                staged.data1 = d1;
-                staged.data2 = d2;
-                staged.payload = null;
-            } else if (idx <= 11) {
+            if (idx == 1) {
+                staged.status = 0xB0 | ch;
+                staged.data1 = MidiEditorModel.clamp7(cmbCc.getSelectedIndex());
+                staged.data2 = MidiEditorModel.clamp7(((Number) spCcVal.getValue()).intValue());
+            } else if (idx == 2) {
+                staged.status = 0xC0 | ch;
+                staged.data1 = MidiEditorModel.clamp7(cmbPc.getSelectedIndex());
+                staged.data2 = 0;
+            } else if (idx == 3) {
+                int bendVal = ((Number) spBend.getValue()).intValue() + 8192;
+                bendVal = Math.max(0, Math.min(16383, bendVal));
+                staged.status = 0xE0 | ch;
+                staged.data1 = bendVal & 0x7F;
+                staged.data2 = (bendVal >> 7) & 0x7F;
+            } else if (idx == 4) {
+                staged.status = 0xD0 | ch;
+                staged.data1 = MidiEditorModel.clamp7(((Number) spChAt.getValue()).intValue());
+                staged.data2 = 0;
+            } else if (idx == 5) {
+                staged.status = 0xA0 | ch;
+                staged.data1 = MidiEditorModel.clamp7(cmbPolyNote.getSelectedIndex());
+                staged.data2 = MidiEditorModel.clamp7(((Number) spPolyPr.getValue()).intValue());
+            } else if (idx <= 10) {
                 int[] metaTypes = {0x05, 0x01, 0x03, 0x02, 0x06};
                 staged.status = 0xFF;
-                staged.metaType = metaTypes[idx - 7];
+                staged.metaType = metaTypes[idx - 6];
                 if (existing != null && existing.status == 0xFF && existing.payload != null
                         && initialTextPayloadDisplay != null
-                        && initialTextPayloadDisplay.equals(txtPayload.getText())) {
+                        && initialTextPayloadDisplay.equals(txtMetaText.getText())) {
                     staged.payload = Arrays.copyOf(existing.payload, existing.payload.length);
                 } else {
-                    staged.payload = unescapeCrLfFromField(txtPayload.getText()).getBytes(MidiEditorModel.MIDI_CHARSET);
+                    staged.payload = unescapeCrLfFromField(txtMetaText.getText()).getBytes(MidiEditorModel.MIDI_CHARSET);
                 }
-            } else if (idx == 12) {
-                double bpm = Double.parseDouble(txtPayload.getText().trim().replace(',', '.'));
+            } else if (idx == 11) {
+                double bpm = ((Number) spMetaBpm.getValue()).doubleValue();
                 if (Double.isNaN(bpm) || Double.isInfinite(bpm) || bpm <= 0.0) {
                     throw new IllegalArgumentException("BPM deve essere un numero positivo.");
                 }
                 staged.setTempoBpm(bpm);
-            } else if (idx == 13) {
+            } else if (idx == 12) {
                 int mt = ((Number) spMetaType.getValue()).intValue() & 0x7F;
                 if (mt == 0x2F) {
                     throw new IllegalArgumentException("End of Track (0x2F) viene gestito automaticamente.");
                 }
                 staged.status = 0xFF;
                 staged.metaType = mt;
-                staged.payload = MidiEditorModel.parseHexBytes(txtPayload.getText());
+                staged.payload = MidiEditorModel.parseHexBytes(txtMetaHex.getText());
             } else {
-                byte[] pay = MidiEditorModel.parseHexBytes(txtPayload.getText());
+                byte[] pay = MidiEditorModel.parseHexBytes(txtSysExHex.getText());
                 boolean wasSysEx = (existing != null && (existing.status == 0xF0 || existing.status == 0xF7));
                 int sysexStatus = wasSysEx ? existing.status : 0xF0;
                 boolean shouldAutoTerminate = !wasSysEx
@@ -950,6 +1115,9 @@ public final class GenericMidiEditorDialog extends JDialog {
                 model.addEvent(staged);
                 markDirty("Aggiunto nuovo evento MIDI.");
             } else {
+                if (existingPairedOff != null) {
+                    model.removeEvent(existingPairedOff);
+                }
                 existing.tick = staged.tick;
                 existing.status = staged.status;
                 existing.metaType = staged.metaType;
@@ -1143,7 +1311,6 @@ public final class GenericMidiEditorDialog extends JDialog {
         mixerTableModel.reload();
         tempoTableModel.reload();
         metaTableModel.reload();
-        chordTableModel.reload();
         eventTableModel.reload();
     }
 
@@ -1370,49 +1537,28 @@ public final class GenericMidiEditorDialog extends JDialog {
         }
     }
 
-    private final class ChordTableModel extends AbstractTableModel {
-        private final String[] COLS = {"#", "Traccia", "Tick", "Misura", "Formato", "Accordo"};
-        private List<MidiEditorModel.MidiEventItem> rows = new ArrayList<MidiEditorModel.MidiEventItem>();
-
-        void reload() {
-            rows = model.getChordEvents();
-            fireTableDataChanged();
-        }
-
-        MidiEditorModel.MidiEventItem getItem(int r) { return rows.get(r); }
-        @Override public int getRowCount() { return rows.size(); }
-        @Override public int getColumnCount() { return COLS.length; }
-        @Override public String getColumnName(int c) { return COLS[c]; }
-
-        @Override
-        public Object getValueAt(int r, int c) {
-            MidiEditorModel.MidiEventItem ev = rows.get(r);
-            switch (c) {
-                case 0: return r + 1;
-                case 1: return ev.trackIndex;
-                case 2: return ev.tick;
-                case 3: return model.formatMeasureBeat(ev.tick);
-                case 4: return MidiEditorModel.getChordFormat(ev).label;
-                case 5: return MidiEditorModel.getChordText(ev);
-                default: return "";
-            }
-        }
-    }
-
     private final class EventListTableModel extends AbstractTableModel {
-        private final String[] COLS = {"#", "Trk", "Tick", "Misura", "Tipo", "Ch", "Dati", "Dettaglio"};
+        private final String[] COLS = {"#", "Trk", "Tick", "Misura", "Durata", "Tipo", "Ch", "Dati", "Dettaglio"};
         private List<MidiEditorModel.MidiEventItem> rows = new ArrayList<MidiEditorModel.MidiEventItem>();
+        private Map<Long, MidiEditorModel.MidiEventItem> noteOffMap = new HashMap<Long, MidiEditorModel.MidiEventItem>();
 
         void reload() {
             List<MidiEditorModel.MidiEventItem> all = model.getAllEvents();
+            noteOffMap = model.buildNoteOffMap();
             rows = new ArrayList<MidiEditorModel.MidiEventItem>();
             int trkFilter = cmbFilterTrack.getSelectedIndex() - 1; // -1 = all
             int chSel = cmbFilterChannel.getSelectedIndex();       // 0=all, 1=meta/sysex, 2..17=ch0..15
             int kindSel = cmbFilterKind.getSelectedIndex();
             String q = txtEventSearch.getText().trim().toLowerCase(Locale.ROOT);
+            int totalVisibleKind = 0;
 
             for (int i = 0; i < all.size(); i++) {
                 MidiEditorModel.MidiEventItem ev = all.get(i);
+                MidiEditorModel.EventKind k = ev.getKind();
+                if (k == MidiEditorModel.EventKind.NOTE_OFF) {
+                    continue;
+                }
+                totalVisibleKind++;
                 if (trkFilter >= 0 && ev.trackIndex != trkFilter) {
                     continue;
                 }
@@ -1421,8 +1567,7 @@ public final class GenericMidiEditorDialog extends JDialog {
                 } else if (chSel >= 2 && (!ev.isChannelEvent() || ev.getChannel() != (chSel - 2))) {
                     continue;
                 }
-                MidiEditorModel.EventKind k = ev.getKind();
-                if (kindSel == 1 && k != MidiEditorModel.EventKind.NOTE_ON && k != MidiEditorModel.EventKind.NOTE_OFF) continue;
+                if (kindSel == 1 && k != MidiEditorModel.EventKind.NOTE_ON) continue;
                 if (kindSel == 2 && k != MidiEditorModel.EventKind.CONTROL_CHANGE) continue;
                 if (kindSel == 3 && k != MidiEditorModel.EventKind.PROGRAM_CHANGE) continue;
                 if (kindSel == 4 && !(k == MidiEditorModel.EventKind.META && ev.metaType != 0x01 && ev.metaType != 0x05)) continue;
@@ -1440,11 +1585,14 @@ public final class GenericMidiEditorDialog extends JDialog {
                 }
                 rows.add(ev);
             }
-            eventCountLabel.setText("Mostrati: " + rows.size() + " / " + all.size() + " eventi");
+            eventCountLabel.setText("Mostrati: " + rows.size() + " / " + totalVisibleKind + " eventi");
             fireTableDataChanged();
         }
 
         MidiEditorModel.MidiEventItem getItem(int r) { return rows.get(r); }
+        MidiEditorModel.MidiEventItem getPairedNoteOff(MidiEditorModel.MidiEventItem noteOn) {
+            return (noteOn != null) ? noteOffMap.get(Long.valueOf(noteOn.id)) : null;
+        }
         @Override public int getRowCount() { return rows.size(); }
         @Override public int getColumnCount() { return COLS.length; }
         @Override public String getColumnName(int c) { return COLS[c]; }
@@ -1457,10 +1605,17 @@ public final class GenericMidiEditorDialog extends JDialog {
                 case 1: return ev.trackIndex;
                 case 2: return ev.tick;
                 case 3: return model.formatMeasureBeat(ev.tick);
-                case 4: return ev.getKind().label;
-                case 5: return ev.isChannelEvent() ? String.valueOf(ev.getChannel() + 1) : "-";
-                case 6: return ev.formatDataSummary();
-                case 7: return ev.formatDetail();
+                case 4: {
+                    if (ev.getKind() == MidiEditorModel.EventKind.NOTE_ON) {
+                        long dur = MidiEditorModel.getNoteDurationTicks(ev, noteOffMap);
+                        return (dur >= 0) ? String.valueOf(dur) : "-";
+                    }
+                    return "-";
+                }
+                case 5: return ev.getKind().label;
+                case 6: return ev.isChannelEvent() ? String.valueOf(ev.getChannel() + 1) : "-";
+                case 7: return ev.formatDataSummary();
+                case 8: return ev.formatDetail();
                 default: return "";
             }
         }
