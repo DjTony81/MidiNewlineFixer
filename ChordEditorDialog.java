@@ -510,7 +510,8 @@ public final class ChordEditorDialog extends JDialog {
         JSpinner spMeasure = new JSpinner(new SpinnerNumberModel(initMi.measureNumber, 1, 9999, 1));
         JSpinner spBeat = new JSpinner(new SpinnerNumberModel(initBeat, 1, Math.max(1, initMi.numerator), 1));
         JSpinner spTick = new JSpinner(new SpinnerNumberModel((double) initTick, 0.0, (double) Long.MAX_VALUE, 1.0));
-        JCheckBox chkApplySnap = new JCheckBox("Aggancia a " + getSelectedGrid().label, chkSnap.isSelected());
+        JCheckBox chkApplySnap = new JCheckBox("Aggancia a " + getSelectedGrid().label,
+                existing == null && chkSnap.isSelected());
 
         final boolean[] syncingPos = {false};
         Runnable fromMeasureBeat = () -> {
@@ -707,6 +708,12 @@ public final class ChordEditorDialog extends JDialog {
         int trk = ((Number) spTrack.getValue()).intValue();
         MidiEditorModel.ChordSheetImportResult r = model.importChordSheet(
                 txtArea.getText(), startM, fmt, trk, chkReplace.isSelected());
+        if (r.measuresParsed == 0) {
+            JOptionPane.showMessageDialog(this,
+                    "Nessuna misura valida trovata nel testo da importare.",
+                    "Importazione vuota", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
         selectedChord = null;
         markDirty("Importati " + r.chordsAdded + " accordi su " + r.measuresParsed + " misure.");
         refreshAll();
@@ -733,6 +740,14 @@ public final class ChordEditorDialog extends JDialog {
                 File f = fc.getSelectedFile();
                 if (!f.getName().toLowerCase().endsWith(".txt")) {
                     f = new File(f.getParentFile(), f.getName() + ".txt");
+                }
+                if (f.exists()) {
+                    int ov = JOptionPane.showConfirmDialog(this,
+                            "Il file esiste già:\n" + f.getAbsolutePath() + "\nVuoi sovrascriverlo?",
+                            "Conferma sovrascrittura", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                    if (ov != JOptionPane.YES_OPTION) {
+                        return;
+                    }
                 }
                 try {
                     Files.write(f.toPath(), txtArea.getText().getBytes(StandardCharsets.UTF_8));
