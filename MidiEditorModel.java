@@ -1027,20 +1027,38 @@ public final class MidiEditorModel {
             return cur;
         }
 
+        private long nextChangeTickAfter(long tick) {
+            for (int i = 0; i < changes.size(); i++) {
+                if (changes.get(i)[0] > tick) {
+                    return changes.get(i)[0];
+                }
+            }
+            return -1L;
+        }
+
+        private MeasureInfo buildMeasure(int measureNumber, long curTick) {
+            long[] sig = sigAtTick(curTick);
+            int num = (int) sig[1];
+            int den = (int) sig[2];
+            long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
+            long lenTicks = Math.max(1L, beatTicks * num);
+            long nextChange = nextChangeTickAfter(curTick);
+            if (nextChange > curTick && nextChange < curTick + lenTicks) {
+                lenTicks = nextChange - curTick;
+            }
+            return new MeasureInfo(measureNumber, curTick, lenTicks, num, den, beatTicks);
+        }
+
         public MeasureInfo getMeasure(int measureNumber) {
             int target = Math.max(1, measureNumber);
             long curTick = 0L;
             int m = 1;
             while (true) {
-                long[] sig = sigAtTick(curTick);
-                int num = (int) sig[1];
-                int den = (int) sig[2];
-                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
-                long lenTicks = Math.max(1L, beatTicks * num);
+                MeasureInfo mi = buildMeasure(m, curTick);
                 if (m == target) {
-                    return new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks);
+                    return mi;
                 }
-                curTick += lenTicks;
+                curTick += mi.lengthTicks;
                 m++;
             }
         }
@@ -1050,15 +1068,11 @@ public final class MidiEditorModel {
             long curTick = 0L;
             int m = 1;
             while (true) {
-                long[] sig = sigAtTick(curTick);
-                int num = (int) sig[1];
-                int den = (int) sig[2];
-                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
-                long lenTicks = Math.max(1L, beatTicks * num);
-                if (t < curTick + lenTicks) {
-                    return new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks);
+                MeasureInfo mi = buildMeasure(m, curTick);
+                if (t < curTick + mi.lengthTicks) {
+                    return mi;
                 }
-                curTick += lenTicks;
+                curTick += mi.lengthTicks;
                 m++;
             }
         }
@@ -1069,13 +1083,9 @@ public final class MidiEditorModel {
             long curTick = 0L;
             int m = 1;
             while (curTick <= limit || list.isEmpty()) {
-                long[] sig = sigAtTick(curTick);
-                int num = (int) sig[1];
-                int den = (int) sig[2];
-                long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
-                long lenTicks = Math.max(1L, beatTicks * num);
-                list.add(new MeasureInfo(m, curTick, lenTicks, num, den, beatTicks));
-                curTick += lenTicks;
+                MeasureInfo mi = buildMeasure(m, curTick);
+                list.add(mi);
+                curTick += mi.lengthTicks;
                 m++;
                 if (m > 10000) {
                     break;
