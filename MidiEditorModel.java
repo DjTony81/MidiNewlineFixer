@@ -1050,7 +1050,7 @@ public final class MidiEditorModel {
             int num = (int) sig[1];
             int den = (int) sig[2];
             long beatTicks = Math.max(1L, Math.round((ppq * 4.0) / den));
-            long lenTicks = Math.max(1L, beatTicks * num);
+            long lenTicks = Math.max(1L, Math.round((ppq * 4.0 * num) / den));
             long nextChange = nextChangeTickAfter(curTick);
             if (nextChange > curTick && nextChange < curTick + lenTicks) {
                 lenTicks = nextChange - curTick;
@@ -1132,7 +1132,8 @@ public final class MidiEditorModel {
             long offset = t - mi.startTick;
             long slotIdx = Math.round((double) offset / step);
             long snappedOffset = Math.round(slotIdx * step);
-            if (snappedOffset >= mi.lengthTicks) {
+            if (snappedOffset >= mi.lengthTicks
+                    || (mi.lengthTicks - offset) < Math.abs(offset - snappedOffset)) {
                 return mi.endTick();
             }
             return mi.startTick + Math.max(0L, snappedOffset);
