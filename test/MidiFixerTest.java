@@ -2691,6 +2691,37 @@ public class MidiFixerTest {
         assertEquals(ppq * 2L, midM1.lengthTicks, "bar 1 truncated at mid-bar meter change");
         assertEquals(ppq * 2L, midM2.startTick, "bar 2 starts at mid-bar meter change tick");
         assertEquals(3, midM2.numerator, "bar 2 uses new 3/4 meter");
+        assertEquals(2, midM1.effectiveBeatCount(), "shortened bar 1 exposes only 2 effective beats");
+
+        // 13. Odd PPQ (99) in 6/8 has exact bar length without drift (99 * 3 = 297)
+        List<MidiEditorModel.MidiEventItem> oddTsEvents = new ArrayList<MidiEditorModel.MidiEventItem>();
+        MidiEditorModel.MidiEventItem ts68 = new MidiEditorModel.MidiEventItem();
+        ts68.tick = 0L; ts68.status = 0xFF; ts68.metaType = 0x58;
+        ts68.payload = new byte[]{6, 3, 24, 8};
+        oddTsEvents.add(ts68);
+        MidiEditorModel.TimeSigMap oddTsm = new MidiEditorModel.TimeSigMap(99, oddTsEvents);
+        assertEquals(297L, oddTsm.getMeasure(1).lengthTicks, "6/8 bar at PPQ=99 is exact 297 ticks");
+        assertEquals(594L, oddTsm.getMeasure(3).startTick, "6/8 bar 3 at PPQ=99 has zero drift");
+
+        // 14. Snap near shortened bar end chooses closer meter-change barline
+        List<MidiEditorModel.MidiEventItem> shortTs = new ArrayList<MidiEditorModel.MidiEventItem>();
+        MidiEditorModel.MidiEventItem ts44 = new MidiEditorModel.MidiEventItem();
+        ts44.tick = 0L; ts44.status = 0xFF; ts44.metaType = 0x58; ts44.payload = new byte[]{4, 2, 24, 8};
+        MidiEditorModel.MidiEventItem tsCut = new MidiEditorModel.MidiEventItem();
+        tsCut.tick = 600L; tsCut.status = 0xFF; tsCut.metaType = 0x58; tsCut.payload = new byte[]{3, 2, 24, 8};
+        shortTs.add(ts44); shortTs.add(tsCut);
+        MidiEditorModel.TimeSigMap cutTsm = new MidiEditorModel.TimeSigMap(480, shortTs);
+        assertEquals(600L, cutTsm.snapTickToGrid(580L, MidiEditorModel.GridDivision.QUARTER),
+                "tick 580 snaps to closer shortened barline 600 rather than 480");
+
+        // 15. Literal underscore in chord name survives export -> reimport
+        MidiEditorModel mUnd = MidiEditorModel.parse(smf);
+        mUnd.addChordEvent(0, 0L, "C_maj", MidiEditorModel.ChordFormat.WORDBOX_SYSEX);
+        String expUnd = mUnd.exportChordSheet(4);
+        MidiEditorModel mUndRe = MidiEditorModel.parse(smf);
+        mUndRe.importChordSheet(expUnd, 1, MidiEditorModel.ChordFormat.WORDBOX_SYSEX, 0, true);
+        assertEquals("C_maj", MidiEditorModel.getChordText(mUndRe.getChordEvents().get(0)),
+                "literal underscore preserved through export/import");
 
         passed++;
         System.out.println("PASS: testChordEditorGridAndBarSheetImportExport");

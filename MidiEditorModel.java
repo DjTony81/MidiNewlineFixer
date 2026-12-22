@@ -980,6 +980,11 @@ public final class MidiEditorModel {
         public boolean isCompoundMeter() {
             return denominator == 8 && numerator >= 6 && (numerator % 3) == 0;
         }
+
+        public int effectiveBeatCount() {
+            long byLen = (lengthTicks + beatTicks - 1L) / Math.max(1L, beatTicks);
+            return (int) Math.max(1L, Math.min((long) numerator, byLen));
+        }
     }
 
     public static final class TimeSigMap {

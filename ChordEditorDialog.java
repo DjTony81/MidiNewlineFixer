@@ -503,12 +503,14 @@ public final class ChordEditorDialog extends JDialog {
 
         long initTick = (existing != null) ? existing.tick : maybeSnap(defaultTick);
         MidiEditorModel.MeasureInfo initMi = timeSigMap.getMeasureAtTick(initTick);
-        int initBeat = (int) ((initTick - initMi.startTick) / initMi.beatTicks) + 1;
+        int initMaxBeat = initMi.effectiveBeatCount();
+        int initBeat = Math.min(initMaxBeat, (int) ((initTick - initMi.startTick) / initMi.beatTicks) + 1);
 
         JSpinner spTrack = new JSpinner(new SpinnerNumberModel(
                 existing != null ? existing.trackIndex : 0, 0, Math.max(0, model.getTrackCount() - 1), 1));
         JSpinner spMeasure = new JSpinner(new SpinnerNumberModel(initMi.measureNumber, 1, 9999, 1));
-        JSpinner spBeat = new JSpinner(new SpinnerNumberModel(initBeat, 1, Math.max(1, initMi.numerator), 1));
+        SpinnerNumberModel beatSpinnerModel = new SpinnerNumberModel(initBeat, 1, initMaxBeat, 1);
+        JSpinner spBeat = new JSpinner(beatSpinnerModel);
         JSpinner spTick = new JSpinner(new SpinnerNumberModel((double) initTick, 0.0, (double) Long.MAX_VALUE, 1.0));
         JCheckBox chkApplySnap = new JCheckBox("Aggancia a " + getSelectedGrid().label,
                 existing == null && chkSnap.isSelected());
@@ -521,7 +523,16 @@ public final class ChordEditorDialog extends JDialog {
                 int m = ((Number) spMeasure.getValue()).intValue();
                 int b = ((Number) spBeat.getValue()).intValue();
                 MidiEditorModel.MeasureInfo mi = timeSigMap.getMeasure(m);
+                int maxB = mi.effectiveBeatCount();
+                beatSpinnerModel.setMaximum(Integer.valueOf(maxB));
+                if (b > maxB) {
+                    b = maxB;
+                    spBeat.setValue(Integer.valueOf(b));
+                }
                 long tk = mi.startTick + Math.max(0, b - 1) * mi.beatTicks;
+                if (tk >= mi.endTick()) {
+                    tk = Math.max(mi.startTick, mi.endTick() - 1L);
+                }
                 spTick.setValue((double) tk);
             } finally {
                 syncingPos[0] = false;
