@@ -191,19 +191,9 @@ public final class GenericMidiEditorDialog extends JDialog {
         JPanel p = new JPanel(new BorderLayout(6, 6));
         p.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
 
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel bar1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         chkOnlyActiveChannels.addActionListener(e -> mixerTableModel.reload());
-        bar.add(chkOnlyActiveChannels);
-
-        bar.add(new JLabel(" | Trasponi brano (±):"));
-        spGlobalTranspose.setPreferredSize(new Dimension(58, 24));
-        bar.add(spGlobalTranspose);
-        bar.add(chkTransposeChordsToo);
-        bar.add(chkPreferFlats);
-        chkTransposeChordsToo.addActionListener(e -> chkPreferFlats.setEnabled(chkTransposeChordsToo.isSelected()));
-        JButton btnDoTranspose = new JButton("Trasponi");
-        btnDoTranspose.addActionListener(e -> transposeWholeSong());
-        bar.add(btnDoTranspose);
+        bar1.add(chkOnlyActiveChannels);
 
         JButton btnResetMute = new JButton("Reset Mute/Solo");
         btnResetMute.addActionListener(e -> {
@@ -214,13 +204,28 @@ public final class GenericMidiEditorDialog extends JDialog {
             mixerTableModel.fireTableDataChanged();
             restartPlaybackIfPlaying();
         });
-        bar.add(btnResetMute);
+        bar1.add(btnResetMute);
 
         JButton btnRemoveMuted = new JButton("Elimina canali mutati dal MIDI");
         btnRemoveMuted.setToolTipText("Rimuove permanentemente gli eventi dei canali in Mute (o non in Solo) dal MIDI");
         btnRemoveMuted.addActionListener(e -> removeMutedChannelsAction());
-        bar.add(btnRemoveMuted);
-        p.add(bar, BorderLayout.NORTH);
+        bar1.add(btnRemoveMuted);
+
+        JPanel bar2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        bar2.add(new JLabel("Trasponi brano (±):"));
+        spGlobalTranspose.setPreferredSize(new Dimension(58, 24));
+        bar2.add(spGlobalTranspose);
+        bar2.add(chkTransposeChordsToo);
+        bar2.add(chkPreferFlats);
+        chkTransposeChordsToo.addActionListener(e -> chkPreferFlats.setEnabled(chkTransposeChordsToo.isSelected()));
+        JButton btnDoTranspose = new JButton("Trasponi");
+        btnDoTranspose.addActionListener(e -> transposeWholeSong());
+        bar2.add(btnDoTranspose);
+
+        JPanel north = new JPanel(new BorderLayout(0, 2));
+        north.add(bar1, BorderLayout.NORTH);
+        north.add(bar2, BorderLayout.SOUTH);
+        p.add(north, BorderLayout.NORTH);
 
         mixerTable.setRowHeight(24);
         mixerTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
