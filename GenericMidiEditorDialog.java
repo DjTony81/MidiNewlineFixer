@@ -50,7 +50,6 @@ import java.util.Locale;
  * Finestra di Editor MIDI generico completo:
  * - Mixer Canali (1-16): strumento GM, volume CC 7, pan CC 10, reverb CC 91, chorus CC 93, trasposizione, mute/solo
  * - Tempo (BPM) e Metadati (FF 51, FF 58, FF 59, FF 03, FF 02, FF 06)
- * - Editor Accordi (Text, Lyric, %, WORDBOX: aggiunta, modifica, eliminazione, trasposizione, conversione formato)
  * - Lista Eventi MIDI completa con filtri, ricerca, aggiunta, modifica, duplicazione ed eliminazione
  * - Ascolto live con Mute/Solo e salvataggio in memoria tramite "Applica"
  */
@@ -91,15 +90,7 @@ public final class GenericMidiEditorDialog extends JDialog {
     private final MetaTableModel metaTableModel = new MetaTableModel();
     private final JTable metaTable = new JTable(metaTableModel);
 
-    // Tab 3: Chords
-    private final ChordTableModel chordTableModel = new ChordTableModel();
-    private final JTable chordTable = new JTable(chordTableModel);
-    private final JSpinner spChordTranspose = new JSpinner(new SpinnerNumberModel(0, -12, 12, 1));
-    private final JCheckBox chkPreferFlats = new JCheckBox("Bemolli (b)", false);
-    private final JComboBox<MidiEditorModel.ChordFormat> cmbChordTargetFmt =
-            new JComboBox<MidiEditorModel.ChordFormat>(MidiEditorModel.ChordFormat.values());
-
-    // Tab 4: Event List
+    // Tab 3: Event List
     private final JComboBox<String> cmbFilterTrack = new JComboBox<String>();
     private final JComboBox<String> cmbFilterChannel = new JComboBox<String>();
     private final JComboBox<String> cmbFilterKind = new JComboBox<String>(new String[]{
@@ -169,11 +160,10 @@ public final class GenericMidiEditorDialog extends JDialog {
         topPanel.add(transport, BorderLayout.SOUTH);
         root.add(topPanel, BorderLayout.NORTH);
 
-        // Center: 4 tabs
+        // Center: 3 tabs
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Mixer Canali (1-16)", buildMixerTab());
         tabs.addTab("Tempo (BPM) & Metadati", buildTempoMetaTab());
-        tabs.addTab("Editor Accordi", buildChordsTab());
         tabs.addTab("Lista Eventi MIDI", buildEventListTab());
         root.add(tabs, BorderLayout.CENTER);
 
@@ -272,7 +262,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         }
         int chordsChanged = 0;
         if (chkTransposeChordsToo.isSelected()) {
-            chordsChanged = model.transposeAllChords(semi, chkPreferFlats.isSelected());
+            chordsChanged = model.transposeAllChords(semi, false);
         }
         spGlobalTranspose.setValue(0);
         markDirty("Brano trasposto di " + (semi > 0 ? "+" : "") + semi + " semitoni"
@@ -455,197 +445,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         restartPlaybackIfPlaying();
     }
 
-    // ==================== Tab 3: Chords Editor ====================
-
-    private JPanel buildChordsTab() {
-        JPanel p = new JPanel(new BorderLayout(6, 6));
-        p.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
-
-        JPanel bar1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        JButton btnAddChord = new JButton("+ Aggiungi accordo");
-        btnAddChord.addActionListener(e -> addOrEditChordDialog(null));
-        JButton btnEditChord = new JButton("Modifica");
-        btnEditChord.addActionListener(e -> {
-            int r = chordTable.getSelectedRow();
-            if (r >= 0) addOrEditChordDialog(chordTableModel.getItem(r));
-        });
-        JButton btnDelChord = new JButton("Elimina");
-        btnDelChord.addActionListener(e -> deleteSelectedChords());
-        JButton btnClearChords = new JButton("Rimuovi tutti");
-        btnClearChords.addActionListener(e -> {
-            List<MidiEditorModel.MidiEventItem> all = model.getChordEvents();
-            if (all.isEmpty()) return;
-            int c = JOptionPane.showConfirmDialog(this,
-                    "Eliminare tutti i " + all.size() + " accordi dal file MIDI?",
-                    "Rimuovi accordi", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (c == JOptionPane.YES_OPTION) {
-                for (int i = 0; i < all.size(); i++) {
-                    model.removeEvent(all.get(i));
-                }
-                markDirty("Rimossi " + all.size() + " accordi.");
-                refreshAllViews();
-            }
-        });
-        bar1.add(btnAddChord);
-        bar1.add(btnEditChord);
-        bar1.add(btnDelChord);
-        bar1.add(btnClearChords);
-
-        JPanel bar2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        bar2.add(new JLabel("Trasponi accordi (±):"));
-        spChordTranspose.setPreferredSize(new Dimension(56, 24));
-        bar2.add(spChordTranspose);
-        bar2.add(chkPreferFlats);
-        JButton btnTrChords = new JButton("Trasponi");
-        btnTrChords.addActionListener(e -> {
-            int semi = ((Number) spChordTranspose.getValue()).intValue();
-            if (semi == 0) return;
-            int n = model.transposeAllChords(semi, chkPreferFlats.isSelected());
-            spChordTranspose.setValue(0);
-            markDirty("Trasposti " + n + " accordi di " + (semi > 0 ? "+" : "") + semi + " semitoni.");
-            refreshAllViews();
-        });
-        bar2.add(btnTrChords);
-        bar2.add(new JLabel(" | Converti formato:"));
-        bar2.add(cmbChordTargetFmt);
-        JButton btnConvChords = new JButton("Converti tutti");
-        btnConvChords.addActionListener(e -> {
-            MidiEditorModel.ChordFormat fmt = (MidiEditorModel.ChordFormat) cmbChordTargetFmt.getSelectedItem();
-            if (fmt == null) return;
-            int n = model.convertAllChordsFormat(fmt);
-            markDirty("Convertiti " + n + " accordi in " + fmt.label + ".");
-            refreshAllViews();
-        });
-        bar2.add(btnConvChords);
-
-        JPanel north = new JPanel(new BorderLayout(0, 2));
-        north.add(bar1, BorderLayout.NORTH);
-        north.add(bar2, BorderLayout.SOUTH);
-        p.add(north, BorderLayout.NORTH);
-
-        chordTable.setRowHeight(23);
-        chordTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
-        chordTable.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2 && chordTable.getSelectedRow() >= 0) {
-                    addOrEditChordDialog(chordTableModel.getItem(chordTable.getSelectedRow()));
-                }
-            }
-        });
-        chordTable.addKeyListener(new KeyAdapter() {
-            @Override
-            public void keyPressed(KeyEvent e) {
-                if (e.getKeyCode() == KeyEvent.VK_DELETE) {
-                    deleteSelectedChords();
-                }
-            }
-        });
-        p.add(new JScrollPane(chordTable), BorderLayout.CENTER);
-        return p;
-    }
-
-    private void deleteSelectedChords() {
-        int[] rows = chordTable.getSelectedRows();
-        if (rows == null || rows.length == 0) {
-            return;
-        }
-        List<MidiEditorModel.MidiEventItem> toRemove = new ArrayList<MidiEditorModel.MidiEventItem>(rows.length);
-        for (int i = 0; i < rows.length; i++) {
-            toRemove.add(chordTableModel.getItem(rows[i]));
-        }
-        for (int i = 0; i < toRemove.size(); i++) {
-            model.removeEvent(toRemove.get(i));
-        }
-        markDirty("Eliminati " + toRemove.size() + " accordi.");
-        refreshAllViews();
-    }
-
-    private void addOrEditChordDialog(MidiEditorModel.MidiEventItem existing) {
-        JPanel form = new JPanel(new GridBagLayout());
-        GridBagConstraints g = new GridBagConstraints();
-        g.insets = new Insets(4, 4, 4, 4);
-        g.anchor = GridBagConstraints.WEST;
-        g.fill = GridBagConstraints.HORIZONTAL;
-
-        JSpinner spTrack = new JSpinner(new SpinnerNumberModel(
-                existing != null ? existing.trackIndex : 0, 0, Math.max(0, model.getTrackCount() - 1), 1));
-        JSpinner spTick = new JSpinner(new SpinnerNumberModel(
-                existing != null ? (long) existing.tick : getCurrentPlayheadTick(), 0L, MidiEditorModel.MAX_TICK, 120L));
-        JComboBox<MidiEditorModel.ChordFormat> cmbFmt =
-                new JComboBox<MidiEditorModel.ChordFormat>(MidiEditorModel.ChordFormat.values());
-        if (existing != null) {
-            cmbFmt.setSelectedItem(MidiEditorModel.getChordFormat(existing));
-        }
-
-        // Quick chord builder + free text field
-        JComboBox<String> cmbRoot = new JComboBox<String>(new String[]{
-                "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"
-        });
-        JComboBox<String> cmbQual = new JComboBox<String>(new String[]{
-                "", "m", "7", "maj7", "m7", "m7b5", "dim", "dim7", "aug", "sus2", "sus4", "7sus4", "6", "m6", "9", "add9"
-        });
-        JComboBox<String> cmbBass = new JComboBox<String>(new String[]{
-                "(nessuno)", "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"
-        });
-        JTextField txtChord = new JTextField(existing != null ? MidiEditorModel.getChordText(existing) : "C", 18);
-
-        Runnable syncFromBuilder = () -> {
-            String r = (String) cmbRoot.getSelectedItem();
-            String q = (String) cmbQual.getSelectedItem();
-            String b = (String) cmbBass.getSelectedItem();
-            String sym = (r != null ? r : "C") + (q != null ? q : "");
-            if (b != null && !"(nessuno)".equals(b)) {
-                sym += "/" + b;
-            }
-            txtChord.setText(sym);
-        };
-        cmbRoot.addActionListener(e -> syncFromBuilder.run());
-        cmbQual.addActionListener(e -> syncFromBuilder.run());
-        cmbBass.addActionListener(e -> syncFromBuilder.run());
-
-        g.gridx = 0; g.gridy = 0; form.add(new JLabel("Traccia:"), g);
-        g.gridx = 1; form.add(spTrack, g);
-        g.gridx = 0; g.gridy = 1; form.add(new JLabel("Tick:"), g);
-        g.gridx = 1; form.add(spTick, g);
-        g.gridx = 0; g.gridy = 2; form.add(new JLabel("Formato:"), g);
-        g.gridx = 1; form.add(cmbFmt, g);
-        g.gridx = 0; g.gridy = 3; form.add(new JLabel("Componi rapido:"), g);
-        JPanel builder = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        builder.add(cmbRoot);
-        builder.add(cmbQual);
-        builder.add(new JLabel("/"));
-        builder.add(cmbBass);
-        g.gridx = 1; form.add(builder, g);
-        g.gridx = 0; g.gridy = 4; form.add(new JLabel("Simbolo accordo:"), g);
-        g.gridx = 1; form.add(txtChord, g);
-
-        int res = JOptionPane.showConfirmDialog(this, form,
-                existing == null ? "Aggiungi accordo" : "Modifica accordo",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (res != JOptionPane.OK_OPTION) {
-            return;
-        }
-        String sym = txtChord.getText().trim();
-        if (sym.isEmpty()) {
-            return;
-        }
-        int trk = ((Number) spTrack.getValue()).intValue();
-        long tk = ((Number) spTick.getValue()).longValue();
-        MidiEditorModel.ChordFormat fmt = (MidiEditorModel.ChordFormat) cmbFmt.getSelectedItem();
-        if (existing == null) {
-            model.addChordEvent(trk, tk, sym, fmt);
-            markDirty("Aggiunto accordo " + sym + " a tick " + tk + ".");
-        } else {
-            existing.tick = MidiEditorModel.clampTick(tk);
-            MidiEditorModel.setChordEventData(existing, sym, fmt);
-            model.moveEventToTrack(existing, trk);
-            markDirty("Accordo aggiornato: " + sym + ".");
-        }
-        refreshAllViews();
-    }
-
-    // ==================== Tab 4: Full Event List ====================
+    // ==================== Tab 3: Full Event List ====================
 
     private JPanel buildEventListTab() {
         JPanel p = new JPanel(new BorderLayout(6, 6));
@@ -1143,7 +943,6 @@ public final class GenericMidiEditorDialog extends JDialog {
         mixerTableModel.reload();
         tempoTableModel.reload();
         metaTableModel.reload();
-        chordTableModel.reload();
         eventTableModel.reload();
     }
 
@@ -1365,35 +1164,6 @@ public final class GenericMidiEditorDialog extends JDialog {
                 case 2: return model.formatMeasureBeat(ev.tick);
                 case 3: return String.format("FF %02X (%s)", ev.metaType, MidiEditorModel.metaTypeName(ev.metaType));
                 case 4: return ev.formatDetail();
-                default: return "";
-            }
-        }
-    }
-
-    private final class ChordTableModel extends AbstractTableModel {
-        private final String[] COLS = {"#", "Traccia", "Tick", "Misura", "Formato", "Accordo"};
-        private List<MidiEditorModel.MidiEventItem> rows = new ArrayList<MidiEditorModel.MidiEventItem>();
-
-        void reload() {
-            rows = model.getChordEvents();
-            fireTableDataChanged();
-        }
-
-        MidiEditorModel.MidiEventItem getItem(int r) { return rows.get(r); }
-        @Override public int getRowCount() { return rows.size(); }
-        @Override public int getColumnCount() { return COLS.length; }
-        @Override public String getColumnName(int c) { return COLS[c]; }
-
-        @Override
-        public Object getValueAt(int r, int c) {
-            MidiEditorModel.MidiEventItem ev = rows.get(r);
-            switch (c) {
-                case 0: return r + 1;
-                case 1: return ev.trackIndex;
-                case 2: return ev.tick;
-                case 3: return model.formatMeasureBeat(ev.tick);
-                case 4: return MidiEditorModel.getChordFormat(ev).label;
-                case 5: return MidiEditorModel.getChordText(ev);
                 default: return "";
             }
         }
