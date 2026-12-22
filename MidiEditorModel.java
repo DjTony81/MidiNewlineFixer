@@ -353,29 +353,72 @@ public final class MidiEditorModel {
     public java.util.Map<Long, MidiEventItem> buildNoteOffMap() {
         List<MidiEventItem> all = getAllEvents();
         java.util.Map<Long, MidiEventItem> result = new java.util.HashMap<Long, MidiEventItem>();
-        java.util.Map<Long, java.util.ArrayDeque<MidiEventItem>> open =
+        java.util.Map<Long, java.util.ArrayDeque<MidiEventItem>> openSameTrack =
                 new java.util.HashMap<Long, java.util.ArrayDeque<MidiEventItem>>();
+        java.util.Set<Long> usedOffIds = new java.util.HashSet<Long>();
+
+        // Pass 1: pair Note On -> Note Off within the same (trackIndex, channel, pitch)
         for (int i = 0; i < all.size(); i++) {
             MidiEventItem ev = all.get(i);
             EventKind k = ev.getKind();
             if (k != EventKind.NOTE_ON && k != EventKind.NOTE_OFF) {
                 continue;
             }
-            long key = (smfFormat == 2)
-                    ? ((((long) ev.trackIndex) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F))
-                    : ((((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F));
+            long key = (((long) ev.trackIndex) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F);
             if (k == EventKind.NOTE_ON) {
-                java.util.ArrayDeque<MidiEventItem> q = open.get(Long.valueOf(key));
+                java.util.ArrayDeque<MidiEventItem> q = openSameTrack.get(Long.valueOf(key));
                 if (q == null) {
                     q = new java.util.ArrayDeque<MidiEventItem>();
-                    open.put(Long.valueOf(key), q);
+                    openSameTrack.put(Long.valueOf(key), q);
                 }
                 q.addLast(ev);
             } else {
-                java.util.ArrayDeque<MidiEventItem> q = open.get(Long.valueOf(key));
+                java.util.ArrayDeque<MidiEventItem> q = openSameTrack.get(Long.valueOf(key));
                 if (q != null && !q.isEmpty()) {
                     MidiEventItem on = q.removeFirst();
                     result.put(Long.valueOf(on.id), ev);
+                    usedOffIds.add(Long.valueOf(ev.id));
+                }
+            }
+        }
+
+        // Pass 2 (SMF Format 0/1 only): pair any remaining unpaired Note On -> Note Off across tracks on same (port, channel, pitch)
+        if (smfFormat != 2) {
+            int[] trackPort = new int[tracks.size()];
+            java.util.Map<Long, java.util.ArrayDeque<MidiEventItem>> openCrossTrack =
+                    new java.util.HashMap<Long, java.util.ArrayDeque<MidiEventItem>>();
+            for (int i = 0; i < all.size(); i++) {
+                MidiEventItem ev = all.get(i);
+                if (ev.status == 0xFF && ev.metaType == 0x21 && ev.payload != null && ev.payload.length >= 1
+                        && ev.trackIndex >= 0 && ev.trackIndex < trackPort.length) {
+                    trackPort[ev.trackIndex] = ev.payload[0] & 0xFF;
+                    continue;
+                }
+                EventKind k = ev.getKind();
+                if (k != EventKind.NOTE_ON && k != EventKind.NOTE_OFF) {
+                    continue;
+                }
+                if (k == EventKind.NOTE_ON && result.containsKey(Long.valueOf(ev.id))) {
+                    continue;
+                }
+                if (k == EventKind.NOTE_OFF && usedOffIds.contains(Long.valueOf(ev.id))) {
+                    continue;
+                }
+                int port = (ev.trackIndex >= 0 && ev.trackIndex < trackPort.length) ? trackPort[ev.trackIndex] : 0;
+                long key = (((long) port) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F);
+                if (k == EventKind.NOTE_ON) {
+                    java.util.ArrayDeque<MidiEventItem> q = openCrossTrack.get(Long.valueOf(key));
+                    if (q == null) {
+                        q = new java.util.ArrayDeque<MidiEventItem>();
+                        openCrossTrack.put(Long.valueOf(key), q);
+                    }
+                    q.addLast(ev);
+                } else {
+                    java.util.ArrayDeque<MidiEventItem> q = openCrossTrack.get(Long.valueOf(key));
+                    if (q != null && !q.isEmpty()) {
+                        MidiEventItem on = q.removeFirst();
+                        result.put(Long.valueOf(on.id), ev);
+                    }
                 }
             }
         }
@@ -453,8 +496,11 @@ public final class MidiEditorModel {
                 pairedOff.data2 = 0;
             }
             pairedOff.payload = null;
-            if (trackChanged) {
+            if (trackChanged || (endTick == startTick && pairedOff.trackIndex != targetTrack)) {
                 moveEventToTrack(pairedOff, targetTrack);
+            }
+            if (endTick == startTick && pairedOff.orderHint <= noteOn.orderHint) {
+                pairedOff.orderHint = Math.max(noteOn.orderHint + 1, allocateOrderHint());
             }
         } else {
             MidiEventItem off = new MidiEventItem();
