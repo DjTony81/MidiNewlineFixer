@@ -162,9 +162,9 @@ public final class MidiEditorModel {
             switch (hi) {
                 case 0x80:
                 case 0x90:
-                    return formatNoteName(data1) + " (" + data1 + "), vel=" + data2;
+                    return formatNoteName(data1) + ", vel=" + data2;
                 case 0xA0:
-                    return formatNoteName(data1) + " (" + data1 + "), press=" + data2;
+                    return formatNoteName(data1) + ", press=" + data2;
                 case 0xB0:
                     return "CC " + data1 + " = " + data2;
                 case 0xC0:
@@ -230,7 +230,7 @@ public final class MidiEditorModel {
                 return (data1 >= 0 && data1 < GM_INSTRUMENTS.length) ? GM_INSTRUMENTS[data1] : ("Program " + data1);
             }
             if (hi == 0x90 && data2 > 0 && getChannel() == 9) {
-                return "Batteria nota " + data1 + " (vel " + data2 + ")";
+                return "Batteria " + formatNoteName(data1) + " (vel " + data2 + ")";
             }
             return formatDataSummary();
         }
@@ -343,6 +343,118 @@ public final class MidiEditorModel {
             }
         });
         return all;
+    }
+
+    /**
+     * Pairs each Note On (0x90 vel > 0) with its matching Note Off (0x80 or 0x90 vel == 0)
+     * on the same (trackIndex, channel, pitch) in chronological FIFO order.
+     * Returns a map from Note On event id -> paired Note Off event.
+     */
+    public java.util.Map<Long, MidiEventItem> buildNoteOffMap() {
+        List<MidiEventItem> all = getAllEvents();
+        java.util.Map<Long, MidiEventItem> result = new java.util.HashMap<Long, MidiEventItem>();
+        java.util.Map<Long, java.util.ArrayDeque<MidiEventItem>> open =
+                new java.util.HashMap<Long, java.util.ArrayDeque<MidiEventItem>>();
+        for (int i = 0; i < all.size(); i++) {
+            MidiEventItem ev = all.get(i);
+            EventKind k = ev.getKind();
+            if (k != EventKind.NOTE_ON && k != EventKind.NOTE_OFF) {
+                continue;
+            }
+            long key = (((long) ev.trackIndex) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F);
+            if (k == EventKind.NOTE_ON) {
+                java.util.ArrayDeque<MidiEventItem> q = open.get(Long.valueOf(key));
+                if (q == null) {
+                    q = new java.util.ArrayDeque<MidiEventItem>();
+                    open.put(Long.valueOf(key), q);
+                }
+                q.addLast(ev);
+            } else {
+                java.util.ArrayDeque<MidiEventItem> q = open.get(Long.valueOf(key));
+                if (q != null && !q.isEmpty()) {
+                    MidiEventItem on = q.removeFirst();
+                    result.put(Long.valueOf(on.id), ev);
+                }
+            }
+        }
+        return result;
+    }
+
+    public static long getNoteDurationTicks(MidiEventItem noteOn, java.util.Map<Long, MidiEventItem> noteOffMap) {
+        if (noteOn == null || noteOffMap == null) {
+            return -1L;
+        }
+        MidiEventItem off = noteOffMap.get(Long.valueOf(noteOn.id));
+        if (off == null) {
+            return -1L;
+        }
+        return Math.max(0L, off.tick - noteOn.tick);
+    }
+
+    public MidiEventItem addNoteWithDuration(int trackIndex, long tick, int channel,
+            int pitch, int velocity, long durationTicks) {
+        int ch = channel & 0x0F;
+        int note = clamp7(pitch);
+        int vel = Math.max(1, clamp7(velocity));
+        long startTick = clampTick(tick);
+        long dur = Math.max(1L, durationTicks);
+        long endTick = clampTick(startTick + dur);
+
+        MidiEventItem on = new MidiEventItem();
+        on.trackIndex = trackIndex;
+        on.tick = startTick;
+        on.status = 0x90 | ch;
+        on.data1 = note;
+        on.data2 = vel;
+        addEvent(on);
+
+        MidiEventItem off = new MidiEventItem();
+        off.trackIndex = trackIndex;
+        off.tick = endTick;
+        off.status = 0x80 | ch;
+        off.data1 = note;
+        off.data2 = 0;
+        addEvent(off);
+        return on;
+    }
+
+    public void updateNoteWithDuration(MidiEventItem noteOn, MidiEventItem pairedOff,
+            int targetTrack, long newTick, int newChannel, int newPitch, int newVelocity, long newDurationTicks) {
+        if (noteOn == null) {
+            return;
+        }
+        int ch = newChannel & 0x0F;
+        int note = clamp7(newPitch);
+        int vel = Math.max(1, clamp7(newVelocity));
+        long startTick = clampTick(newTick);
+        long dur = Math.max(1L, newDurationTicks);
+        long endTick = clampTick(startTick + dur);
+
+        noteOn.tick = startTick;
+        noteOn.status = 0x90 | ch;
+        noteOn.metaType = 0;
+        noteOn.data1 = note;
+        noteOn.data2 = vel;
+        noteOn.payload = null;
+        moveEventToTrack(noteOn, targetTrack);
+
+        if (pairedOff != null) {
+            pairedOff.tick = endTick;
+            pairedOff.status = ((pairedOff.status & 0xF0) == 0x90 ? 0x90 : 0x80) | ch;
+            pairedOff.metaType = 0;
+            pairedOff.data1 = note;
+            pairedOff.data2 = 0;
+            pairedOff.payload = null;
+            moveEventToTrack(pairedOff, targetTrack);
+        } else {
+            MidiEventItem off = new MidiEventItem();
+            off.trackIndex = targetTrack;
+            off.tick = endTick;
+            off.status = 0x80 | ch;
+            off.data1 = note;
+            off.data2 = 0;
+            addEvent(off);
+        }
     }
 
     public long getMaxTick() {
