@@ -1242,7 +1242,7 @@ public final class MidiEditorModel {
                 if (tok.isEmpty() || tok.equals("-") || tok.equals(".")) {
                     continue;
                 }
-                String decoded = tok.replace('_', ' ').trim();
+                String decoded = decodeChordSheetToken(tok).trim();
                 if (decoded.isEmpty()) {
                     continue;
                 }
@@ -1349,7 +1349,7 @@ public final class MidiEditorModel {
                     break;
                 }
                 String txt = getChordText(ev);
-                slots[slotIdx] = txt.isEmpty() ? "NoChords" : txt.replace(' ', '_');
+                slots[slotIdx] = txt.isEmpty() ? "NoChords" : encodeChordSheetToken(txt);
             }
             if (ok) {
                 StringBuilder out = new StringBuilder();
@@ -1365,9 +1365,42 @@ public final class MidiEditorModel {
         for (int i = 0; i < bucket.size(); i++) {
             if (i > 0) out.append(' ');
             String txt = getChordText(bucket.get(i));
-            out.append(txt.isEmpty() ? "NoChords" : txt.replace(' ', '_'));
+            out.append(txt.isEmpty() ? "NoChords" : encodeChordSheetToken(txt));
         }
         return out.toString();
+    }
+
+    private static String encodeChordSheetToken(String txt) {
+        StringBuilder sb = new StringBuilder(txt.length());
+        for (int i = 0; i < txt.length(); i++) {
+            char c = txt.charAt(i);
+            if (c == '\\') {
+                sb.append("\\\\");
+            } else if (c == '_') {
+                sb.append("\\_");
+            } else if (c == ' ') {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String decodeChordSheetToken(String tok) {
+        StringBuilder sb = new StringBuilder(tok.length());
+        for (int i = 0; i < tok.length(); i++) {
+            char c = tok.charAt(i);
+            if (c == '\\' && i + 1 < tok.length()) {
+                sb.append(tok.charAt(i + 1));
+                i++;
+            } else if (c == '_') {
+                sb.append(' ');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private static String transposeSingleRoot(String part, int semitonesMod12, boolean preferFlats) {
