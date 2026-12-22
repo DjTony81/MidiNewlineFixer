@@ -688,7 +688,7 @@ public final class GenericMidiEditorDialog extends JDialog {
                         ? eventTableModel.getPairedNoteOff(existing) : null;
         int ppq = Math.max(1, model.getDivision());
         long initDur = (existingPairedOff != null)
-                ? Math.max(1L, existingPairedOff.tick - existing.tick)
+                ? Math.max(0L, existingPairedOff.tick - existing.tick)
                 : (long) ppq;
 
         // --- Card 0: Note editor (note names C-1..G9, velocity slider+spinner, duration in ticks + presets) ---
@@ -699,7 +699,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         JSlider slNoteVel = new JSlider(1, 127, initVel);
         JSpinner spNoteVel = new JSpinner(new SpinnerNumberModel(initVel, 1, 127, 1));
         syncSliderAndSpinner(slNoteVel, spNoteVel);
-        JSpinner spNoteDur = new JSpinner(new SpinnerNumberModel(initDur, 1L, MidiEditorModel.MAX_TICK, (long) Math.max(1, ppq / 4)));
+        JSpinner spNoteDur = new JSpinner(new SpinnerNumberModel(initDur, 0L, MidiEditorModel.MAX_TICK, (long) Math.max(1, ppq / 4)));
 
         JPanel noteCard = new JPanel(new GridBagLayout());
         {
@@ -1030,7 +1030,7 @@ public final class GenericMidiEditorDialog extends JDialog {
             if (idx == 0) {
                 int pitch = MidiEditorModel.clamp7(cmbNote.getSelectedIndex());
                 int vel = Math.max(1, MidiEditorModel.clamp7(((Number) spNoteVel.getValue()).intValue()));
-                long dur = Math.max(1L, ((Number) spNoteDur.getValue()).longValue());
+                long dur = Math.max(0L, ((Number) spNoteDur.getValue()).longValue());
                 if (existing == null) {
                     model.addNoteWithDuration(trk, tk, ch, pitch, vel, dur);
                     markDirty("Aggiunta nota " + MidiEditorModel.formatNoteName(pitch) + " (" + dur + " tick).");

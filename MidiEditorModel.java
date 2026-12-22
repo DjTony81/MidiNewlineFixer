@@ -361,7 +361,9 @@ public final class MidiEditorModel {
             if (k != EventKind.NOTE_ON && k != EventKind.NOTE_OFF) {
                 continue;
             }
-            long key = (((long) ev.trackIndex) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F);
+            long key = (smfFormat == 2)
+                    ? ((((long) ev.trackIndex) << 12) | (((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F))
+                    : ((((long) (ev.getChannel() & 0x0F)) << 8) | (ev.data1 & 0x7F));
             if (k == EventKind.NOTE_ON) {
                 java.util.ArrayDeque<MidiEventItem> q = open.get(Long.valueOf(key));
                 if (q == null) {
@@ -397,7 +399,7 @@ public final class MidiEditorModel {
         int note = clamp7(pitch);
         int vel = Math.max(1, clamp7(velocity));
         long startTick = clampTick(tick);
-        long dur = Math.max(1L, durationTicks);
+        long dur = Math.max(0L, durationTicks);
         long endTick = clampTick(startTick + dur);
 
         MidiEventItem on = new MidiEventItem();
@@ -427,8 +429,9 @@ public final class MidiEditorModel {
         int note = clamp7(newPitch);
         int vel = Math.max(1, clamp7(newVelocity));
         long startTick = clampTick(newTick);
-        long dur = Math.max(1L, newDurationTicks);
+        long dur = Math.max(0L, newDurationTicks);
         long endTick = clampTick(startTick + dur);
+        boolean trackChanged = (noteOn.trackIndex != targetTrack);
 
         noteOn.tick = startTick;
         noteOn.status = 0x90 | ch;
@@ -436,16 +439,23 @@ public final class MidiEditorModel {
         noteOn.data1 = note;
         noteOn.data2 = vel;
         noteOn.payload = null;
-        moveEventToTrack(noteOn, targetTrack);
+        if (trackChanged) {
+            moveEventToTrack(noteOn, targetTrack);
+        }
 
         if (pairedOff != null) {
+            boolean isNoteOnZero = ((pairedOff.status & 0xF0) == 0x90);
             pairedOff.tick = endTick;
-            pairedOff.status = ((pairedOff.status & 0xF0) == 0x90 ? 0x90 : 0x80) | ch;
+            pairedOff.status = (isNoteOnZero ? 0x90 : 0x80) | ch;
             pairedOff.metaType = 0;
             pairedOff.data1 = note;
-            pairedOff.data2 = 0;
+            if (isNoteOnZero) {
+                pairedOff.data2 = 0;
+            }
             pairedOff.payload = null;
-            moveEventToTrack(pairedOff, targetTrack);
+            if (trackChanged) {
+                moveEventToTrack(pairedOff, targetTrack);
+            }
         } else {
             MidiEventItem off = new MidiEventItem();
             off.trackIndex = targetTrack;
