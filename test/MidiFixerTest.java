@@ -1912,6 +1912,28 @@ public class MidiFixerTest {
         assertTrue(containsByteSequence(lyricFromWx.outputBytes, "Cm7".getBytes(StandardCharsets.ISO_8859_1)),
                 "Explicit LYRIC export converts 'C min7' chord to 'Cm7'");
 
+        // WX multi-chord phrase 'C G 7' must remain recognized as chord on re-export to Tune1000
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G 7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "WX chord phrase 'C G 7' must be recognized as chord event");
+        assertEquals("C G 7", MidiFixer.formatChordForOutput("%C G7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "Tune1000 '%C G7' -> GEM WX 'C G 7'");
+        assertEquals("%C G7", MidiFixer.formatChordForOutput("C G 7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "GEM WX 'C G 7' -> Tune1000 '%C G7'");
+
+        // Track named 'Chords' converts Italian 'Do'/'La' even on Soft Karaoke / Text export
+        byte[] chordsTrackSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x03, "Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "Do".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x01, "La".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toTextOut = new MidiFixer.Options();
+        toTextOut.outputFormat = MidiFixer.OutputLyricFormat.TEXT;
+        MidiFixer.Result textChordsRes = MidiFixer.fixBytes(chordsTrackSrc, toTextOut);
+        assertTrue(containsByteSequence(textChordsRes.outputBytes, new byte[]{(byte) 0xFF, 0x01, 0x01, 'C'})
+                        && containsByteSequence(textChordsRes.outputBytes, new byte[]{(byte) 0xFF, 0x01, 0x01, 'A'}),
+                "Track named 'Chords' must convert 'Do'/'La' to 'C'/'A' on Text export");
+
         // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
         MidiFixer.Options wxToWb = new MidiFixer.Options();
         wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;

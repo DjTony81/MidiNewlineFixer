@@ -3441,6 +3441,7 @@ public final class MidiFixer {
         int end = trackBytes.length;
         int runningStatus = 0;
         int emittedRunningStatus = 0;
+        String trackName = null;
         while (pos < end) {
             int eventStart = pos;
             VlqResult delta = readVlq(trackBytes, pos, end);
@@ -3467,11 +3468,14 @@ public final class MidiFixer {
                 }
                 int payloadStart = lenRes.nextPos;
                 int nextPos = payloadStart + (int) lenRes.value;
+                if (metaType == 0x03 && trackName == null) {
+                    trackName = new String(trackBytes, payloadStart, (int) lenRes.value, MIDI_TEXT_CHARSET);
+                }
                 if (metaType == META_TEXT || metaType == META_LYRIC) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
                     boolean textLyricsFormat = isTextOutputFormat(targetFormat);
                     boolean skipMeta = isSoftKaraokeMetadata(metaType, pay);
-                    if (!skipMeta && isChordEvent(null, metaType, pay, metaType == META_TEXT && !textLyricsFormat)) {
+                    if (!skipMeta && isChordEvent(trackName, metaType, pay, metaType == META_TEXT && !textLyricsFormat)) {
                         String formatted = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), targetFormat);
                         if (!formatted.isEmpty()) {
                             byte[] np = formatted.getBytes(MIDI_TEXT_CHARSET);
@@ -5947,22 +5951,29 @@ public final class MidiFixer {
             return allowAmbiguousSingle || !isAmbiguousWord(text);
         }
         String[] tokens = text.split("[\\s|,]+");
-        int count = 0;
-        String singleToken = null;
+        List<String> grouped = new ArrayList<String>();
         for (String tok : tokens) {
             if (tok.isEmpty() || tok.equals("-") || tok.equals("/")) {
                 continue;
             }
+            if (!grouped.isEmpty()) {
+                String merged = grouped.get(grouped.size() - 1) + " " + tok;
+                if (isSingleChordToken(merged)) {
+                    grouped.set(grouped.size() - 1, merged);
+                    continue;
+                }
+            }
+            grouped.add(tok);
+        }
+        if (grouped.isEmpty()) {
+            return false;
+        }
+        for (String tok : grouped) {
             if (!isSingleChordToken(tok)) {
                 return false;
             }
-            count++;
-            singleToken = tok;
         }
-        if (count == 0) {
-            return false;
-        }
-        if (count == 1 && !allowAmbiguousSingle && isAmbiguousWord(singleToken)) {
+        if (grouped.size() == 1 && !allowAmbiguousSingle && isAmbiguousWord(grouped.get(0))) {
             return false;
         }
         return true;
