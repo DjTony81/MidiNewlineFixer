@@ -1971,9 +1971,13 @@ public class MidiFixerTest {
         assertEquals("%C6/9", MidiFixer.formatChordForOutput("C6/9", MidiFixer.OutputLyricFormat.TUNE1000),
                 "Chord 'C6/9' -> Tune1000 '%C6/9'");
 
-        // Dash separator must not turn 'A' into minor 'Am' in 'C G / A - D'
+        // Dash separator must not turn 'A' into minor 'Am' in 'C G / A - D', while 'C G - 7' stays Gm7
         assertEquals("%C G/A - D", MidiFixer.formatChordForOutput("C G / A - D", MidiFixer.OutputLyricFormat.TUNE1000),
                 "Standalone dash separator must not become minor suffix in 'C G / A - D'");
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G - 7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Spaced minor seventh 'C G - 7' must remain recognized as a chord event");
+        assertEquals("%C Gm7", MidiFixer.formatChordForOutput("C G - 7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Spaced minor seventh 'C G - 7' -> Tune1000 '%C Gm7'");
 
         // 6/9 slash chord transposition must transpose both root and bass ('C6/9/E' +2 -> 'D6/9/F#')
         assertEquals("D6/9/F#", MidiEditorModel.transposeChordSymbol("C6/9/E", 2, false),

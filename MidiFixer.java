@@ -2918,6 +2918,15 @@ public final class MidiFixer {
                     }
                 }
             }
+            if (tok.equals("-") && !grouped.isEmpty() && i + 1 < rawTokens.length
+                    && !isSingleChordToken(rawTokens[i + 1])) {
+                String mergedDash = grouped.get(grouped.size() - 1) + " - " + rawTokens[i + 1];
+                if (isSingleChordToken(mergedDash)) {
+                    grouped.set(grouped.size() - 1, mergedDash);
+                    i++;
+                    continue;
+                }
+            }
             if (!grouped.isEmpty() && !tok.equals("-") && !tok.equals("/")) {
                 String merged = grouped.get(grouped.size() - 1) + " " + tok;
                 if (isSingleChordToken(merged)) {
