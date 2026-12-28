@@ -2905,6 +2905,8 @@ public final class MidiFixer {
             }
             if (tok.equals("/") && !grouped.isEmpty() && i + 1 < rawTokens.length) {
                 boolean nextStartsMultiTokenChord = (i + 2 < rawTokens.length)
+                        && !rawTokens[i + 2].equals("-")
+                        && !rawTokens[i + 2].equals("/")
                         && !isSingleChordToken(rawTokens[i + 2])
                         && isSingleChordToken(rawTokens[i + 1] + " " + rawTokens[i + 2]);
                 if (!nextStartsMultiTokenChord) {
@@ -2916,7 +2918,7 @@ public final class MidiFixer {
                     }
                 }
             }
-            if (!grouped.isEmpty()) {
+            if (!grouped.isEmpty() && !tok.equals("-") && !tok.equals("/")) {
                 String merged = grouped.get(grouped.size() - 1) + " " + tok;
                 if (isSingleChordToken(merged)) {
                     grouped.set(grouped.size() - 1, merged);
@@ -3376,22 +3378,6 @@ public final class MidiFixer {
                     emittedRunningStatus = 0;
                     pos = nextPos;
                     continue;
-                } else if (metaType == META_TEXT) {
-                    byte[] pay = Arrays.copyOfRange(base, payloadStart, nextPos);
-                    if (isChordEvent(null, metaType, pay, true)) {
-                        String raw = new String(pay, MIDI_TEXT_CHARSET)
-                                .replace("\r", "").replace("\n", "").replace("\0", "").trim();
-                        String formatted = formatGeneralmusicWxChord(raw);
-                        byte[] outPay = formatted.getBytes(MIDI_TEXT_CHARSET);
-                        writeVlq(out, delta.value);
-                        out.write(0xFF);
-                        out.write(META_TEXT);
-                        writeVlq(out, outPay.length);
-                        out.write(outPay, 0, outPay.length);
-                        emittedRunningStatus = 0;
-                        pos = nextPos;
-                        continue;
-                    }
                 }
                 writeVlq(out, delta.value);
                 out.write(base, pos, nextPos - pos);

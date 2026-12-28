@@ -1102,7 +1102,7 @@ public final class MidiEditorModel {
             suffix = ")";
             core = core.substring(1, core.length() - 1).trim();
         }
-        int slash = core.indexOf('/');
+        int slash = core.lastIndexOf('/');
         if (slash > 0 && slash < core.length() - 1) {
             String mainPart = transposeSingleRoot(core.substring(0, slash), s, preferFlats);
             String bassPart = transposeSingleRoot(core.substring(slash + 1), s, preferFlats);

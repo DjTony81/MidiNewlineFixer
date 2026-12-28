@@ -1971,6 +1971,29 @@ public class MidiFixerTest {
         assertEquals("%C6/9", MidiFixer.formatChordForOutput("C6/9", MidiFixer.OutputLyricFormat.TUNE1000),
                 "Chord 'C6/9' -> Tune1000 '%C6/9'");
 
+        // Dash separator must not turn 'A' into minor 'Am' in 'C G / A - D'
+        assertEquals("%C G/A - D", MidiFixer.formatChordForOutput("C G / A - D", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Standalone dash separator must not become minor suffix in 'C G / A - D'");
+
+        // 6/9 slash chord transposition must transpose both root and bass ('C6/9/E' +2 -> 'D6/9/F#')
+        assertEquals("D6/9/F#", MidiEditorModel.transposeChordSymbol("C6/9/E", 2, false),
+                "Transpose 'C6/9/E' +2 -> 'D6/9/F#'");
+        assertEquals("D6/9", MidiEditorModel.transposeChordSymbol("C6/9", 2, false),
+                "Transpose 'C6/9' +2 -> 'D6/9'");
+
+        // WX export must not double-format 'C G / A maj' into 'C G/A'
+        byte[] wxSlashSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Canta\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "C G / A maj".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "ancora\r".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toWxOpts = new MidiFixer.Options();
+        toWxOpts.outputFormat = MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+        MidiFixer.Result wxSlashRes = MidiFixer.fixBytes(wxSlashSrc, toWxOpts);
+        assertTrue(containsByteSequence(wxSlashRes.outputBytes, "C G / A".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX export must preserve 'C G / A' without double-formatting into 'C G/A'");
+
         // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
         MidiFixer.Options wxToWb = new MidiFixer.Options();
         wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;
