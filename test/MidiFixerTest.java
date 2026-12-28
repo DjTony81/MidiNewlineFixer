@@ -1855,8 +1855,8 @@ public class MidiFixerTest {
                 "WX output should append '_' between syllables of same word (men_)");
         assertTrue(containsByteSequence(wxOut.outputBytes, "perche'".getBytes(StandardCharsets.ISO_8859_1)),
                 "WX output should convert accented vowels to ASCII + apostrophe");
-        assertTrue(containsByteSequence(wxOut.outputBytes, "C m7".getBytes(StandardCharsets.ISO_8859_1)),
-                "WX output should format chords with space between root and quality (C m7)");
+        assertTrue(containsByteSequence(wxOut.outputBytes, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should format chords in GEM WX style (C min7)");
 
         // WX input -> Tune1000 strips '_' and converts '¶' (0xB6) to newline
         MidiFixer.Options fromWx = new MidiFixer.Options();
@@ -1865,6 +1865,160 @@ public class MidiFixerTest {
         MidiFixer.PreviewData wxBack = MidiFixer.buildPreview(wxOut.outputBytes, fromWx);
         assertEquals("strumento perche'", wxBack.afterText,
                 "WX input should strip syllable '_' markers cleanly");
+
+        // Chord string format conversion: GEM WX -> WORDBOX, WORDBOX -> GEM WX, Tune1000/Solton, Italian -> English
+        assertEquals("Cm7", MidiFixer.formatChordForOutput("C min7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C min7' -> WORDBOX 'Cm7'");
+        assertEquals("C min7", MidiFixer.formatChordForOutput("Cm7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX 'Cm7' -> GEM WX 'C min7'");
+        assertEquals("F#m/C#", MidiFixer.formatChordForOutput("F# min / C#", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX slash chord -> WORDBOX 'F#m/C#'");
+        assertEquals("F# min/C#", MidiFixer.formatChordForOutput("F#m/C#", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX slash chord -> GEM WX 'F# min/C#'");
+        assertEquals("%Cm7", MidiFixer.formatChordForOutput("C min7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "GEM WX 'C min7' -> Tune1000 '%Cm7'");
+        assertEquals("G7", MidiFixer.formatChordForOutput("G 7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'G 7' -> WORDBOX 'G7'");
+        assertEquals("G 7", MidiFixer.formatChordForOutput("G7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX 'G7' -> GEM WX 'G 7'");
+        assertEquals("Cmaj7", MidiFixer.formatChordForOutput("C maj7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C maj7' -> WORDBOX 'Cmaj7'");
+        assertEquals("Cm7b5", MidiFixer.formatChordForOutput("C min7-5", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C min7-5' -> WORDBOX 'Cm7b5'");
+        assertEquals("Cm7", MidiFixer.formatChordForOutput("Do min7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Italian 'Do min7' -> WORDBOX 'Cm7'");
+        assertEquals("%Dm G7", MidiFixer.formatChordForOutput("%Dm G7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Space-separated chords '%Dm G7' stay separated on Tune1000 export");
+        assertEquals("Cm7 G7", MidiFixer.formatChordForOutput("C min7 G 7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Space-separated GEM WX chords 'C min7 G 7' -> 'Cm7 G7'");
+
+        // Soft Karaoke export must NOT rewrite sung Italian word 'la' into chord 'A'
+        byte[] italianKarSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Canta ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "la ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "vita\r".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toKar = new MidiFixer.Options();
+        toKar.outputFormat = MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+        MidiFixer.Result karRes = MidiFixer.fixBytes(italianKarSrc, toKar);
+        assertTrue(containsByteSequence(karRes.outputBytes, "la ".getBytes(StandardCharsets.ISO_8859_1)),
+                "Soft Karaoke export must preserve sung word 'la' without converting it to chord 'A'");
+
+        // Explicit LYRIC export converts 'C min7' chords even when input lyrics are already FF 05
+        MidiFixer.Options toLyric = new MidiFixer.Options();
+        toLyric.outputFormat = MidiFixer.OutputLyricFormat.LYRIC;
+        MidiFixer.Result lyricFromWx = MidiFixer.fixBytes(wxOut.outputBytes, toLyric);
+        assertTrue(containsByteSequence(lyricFromWx.outputBytes, "Cm7".getBytes(StandardCharsets.ISO_8859_1)),
+                "Explicit LYRIC export converts 'C min7' chord to 'Cm7'");
+
+        // WX multi-chord phrase 'C G 7' must remain recognized as chord on re-export to Tune1000
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G 7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "WX chord phrase 'C G 7' must be recognized as chord event");
+        assertEquals("C G 7", MidiFixer.formatChordForOutput("%C G7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "Tune1000 '%C G7' -> GEM WX 'C G 7'");
+        assertEquals("%C G7", MidiFixer.formatChordForOutput("C G 7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "GEM WX 'C G 7' -> Tune1000 '%C G7'");
+
+        // Track named 'Chords' converts Italian 'Do'/'La' even on Soft Karaoke / Text export
+        byte[] chordsTrackSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x03, "Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "Do".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x01, "La".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toTextOut = new MidiFixer.Options();
+        toTextOut.outputFormat = MidiFixer.OutputLyricFormat.TEXT;
+        MidiFixer.Result textChordsRes = MidiFixer.fixBytes(chordsTrackSrc, toTextOut);
+        assertTrue(containsByteSequence(textChordsRes.outputBytes, new byte[]{(byte) 0xFF, 0x01, 0x01, 'C'})
+                        && containsByteSequence(textChordsRes.outputBytes, new byte[]{(byte) 0xFF, 0x01, 0x01, 'A'}),
+                "Track named 'Chords' must convert 'Do'/'La' to 'C'/'A' on Text export");
+
+        // Track named 'Lyrics and Chords' must preserve sung lyrics on Tune1000 export
+        byte[] mixedTrackSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x03, "Lyrics and Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "Hello ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "world\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "G 7".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toTune1000 = new MidiFixer.Options();
+        toTune1000.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.Result mixedRes = MidiFixer.fixBytes(mixedTrackSrc, toTune1000);
+        assertTrue(containsByteSequence(mixedRes.outputBytes, "Hello ".getBytes(StandardCharsets.ISO_8859_1))
+                        && !containsByteSequence(mixedRes.outputBytes, "%Hello".getBytes(StandardCharsets.ISO_8859_1))
+                        && containsByteSequence(mixedRes.outputBytes, "%Cm7".getBytes(StandardCharsets.ISO_8859_1)),
+                "Track named 'Lyrics and Chords' must preserve lyrics and convert chords on Tune1000 export");
+
+        // Comma-separated lyric 'A, (yeah)' must NOT be misread as a chord
+        assertTrue(!MidiFixer.isChordEvent(null, 0x01, "A, (yeah)".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Comma-separated lyric 'A, (yeah)' must not be misread as a chord");
+
+        // Detached bass note in multi-chord phrase 'C G min / C#' binds bass to G min
+        assertEquals("%C Gm/C#", MidiFixer.formatChordForOutput("C G min / C#", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Multi-chord phrase 'C G min / C#' must bind slash bass as '%C Gm/C#'");
+
+        // Slash separator before a multi-token chord 'C G / A min7' must not steal 'A' as bass note
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G / A min7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Chord phrase 'C G / A min7' must remain recognized as a chord event");
+        assertEquals("%C G / Am7", MidiFixer.formatChordForOutput("C G / A min7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Slash separator in 'C G / A min7' must keep 'Am7' intact");
+
+        // 6/9 chords must be recognized and exported with '%' marker on Tune1000
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C6/9".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Chord 'C6/9' must be recognized as a chord event");
+        assertEquals("%C6/9", MidiFixer.formatChordForOutput("C6/9", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Chord 'C6/9' -> Tune1000 '%C6/9'");
+
+        // Dash separator must not turn 'A' into minor 'Am' in 'C G / A - D', while 'C G - 7' stays Gm7
+        assertEquals("%C G/A - D", MidiFixer.formatChordForOutput("C G / A - D", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Standalone dash separator must not become minor suffix in 'C G / A - D'");
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G - 7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Spaced minor seventh 'C G - 7' must remain recognized as a chord event");
+        assertEquals("%C Gm7", MidiFixer.formatChordForOutput("C G - 7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Spaced minor seventh 'C G - 7' -> Tune1000 '%C Gm7'");
+        assertEquals("C - - G7", MidiFixer.formatChordForOutput("C - - G7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Consecutive dash separators 'C - - G7' must remain intact");
+
+        // 6/9 slash chord transposition must transpose both root and bass ('C6/9/E' +2 -> 'D6/9/F#')
+        assertEquals("D6/9/F#", MidiEditorModel.transposeChordSymbol("C6/9/E", 2, false),
+                "Transpose 'C6/9/E' +2 -> 'D6/9/F#'");
+        assertEquals("D6/9", MidiEditorModel.transposeChordSymbol("C6/9", 2, false),
+                "Transpose 'C6/9' +2 -> 'D6/9'");
+
+        // WX export must not double-format 'C G / A maj' into 'C G/A'
+        byte[] wxSlashSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Canta\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "C G / A maj".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "ancora\r".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toWxOpts = new MidiFixer.Options();
+        toWxOpts.outputFormat = MidiFixer.OutputLyricFormat.GENERALMUSIC_WX;
+        MidiFixer.Result wxSlashRes = MidiFixer.fixBytes(wxSlashSrc, toWxOpts);
+        assertTrue(containsByteSequence(wxSlashRes.outputBytes, "C G / A".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX export must preserve 'C G / A' without double-formatting into 'C G/A'");
+
+        // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
+        MidiFixer.Options wxToWb = new MidiFixer.Options();
+        wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;
+        wxToWb.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.Result wbFromWx = MidiFixer.fixBytes(wxOut.outputBytes, wxToWb);
+        assertTrue(containsByteSequence(wbFromWx.outputBytes, new byte[]{0x00, 0x20, 0x24, 0x00, 0x01, 'C', 'm', '7', (byte) 0xF7}),
+                "GEM WX -> WORDBOX should emit WORDBOX chord SysEx 'Cm7'");
+        assertTrue(!containsByteSequence(wbFromWx.outputBytes, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                "GEM WX -> WORDBOX should not leave 'C min7' unconverted");
+
+        // MidiEditorModel convertAllChordsFormat converts 'C min7' -> 'Cm7' (WORDBOX) and back -> 'C min7' (GEM WX)
+        MidiEditorModel wxChordModel = MidiEditorModel.parse(wxOut.outputBytes);
+        wxChordModel.convertAllChordsFormat(MidiEditorModel.ChordFormat.WORDBOX_SYSEX);
+        assertEquals("Cm7", MidiEditorModel.getChordText(wxChordModel.getChordEvents().get(0)),
+                "ChordEditor convertAllChordsFormat to WORDBOX converts 'C min7' -> 'Cm7'");
+        wxChordModel.convertAllChordsFormat(MidiEditorModel.ChordFormat.GENERALMUSIC_WX);
+        assertEquals("C min7", MidiEditorModel.getChordText(wxChordModel.getChordEvents().get(0)),
+                "ChordEditor convertAllChordsFormat to GENERALMUSIC_WX converts 'Cm7' -> 'C min7'");
+
         passed++;
     }
 
