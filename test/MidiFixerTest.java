@@ -2706,6 +2706,34 @@ public class MidiFixerTest {
         assertEquals("E4, vel=110", addedNote.formatDataSummary(),
                 "updated note shows E4");
 
+        // Channel remapping: move to empty channel, swap active channels, merge, and Meta 0x20 prefix
+        MidiEditorModel remapModel = MidiEditorModel.parse(smf);
+        MidiEditorModel.MidiEventItem chPrefix = new MidiEditorModel.MidiEventItem();
+        chPrefix.trackIndex = 0; chPrefix.tick = 0L; chPrefix.status = 0xFF;
+        chPrefix.metaType = 0x20; chPrefix.payload = new byte[]{0x00};
+        remapModel.addEvent(chPrefix);
+        remapModel.addNoteWithDuration(0, 0L, 4, 55, 90, 240L); // Ch 5 (0-based 4)
+        int moved = remapModel.remapChannel(0, 5, false); // Ch 1 -> Ch 6 (empty)
+        assertTrue(moved > 0, "remapChannel moves Ch 1 events to empty Ch 6");
+        List<MidiEditorModel.ChannelSummary> afterMove = remapModel.analyzeChannels();
+        assertTrue(!afterMove.get(0).active && afterMove.get(5).active,
+                "Ch 1 is now empty and Ch 6 is active");
+        assertEquals(5, chPrefix.payload[0] & 0x0F, "Meta 0x20 MIDI Channel Prefix updated to Ch 6");
+        int ch6NotesBeforeSwap = afterMove.get(5).noteCount;
+        int ch5NotesBeforeSwap = afterMove.get(4).noteCount;
+        int swapped = remapModel.remapChannel(5, 4, true); // Swap Ch 6 <-> Ch 5
+        assertTrue(swapped > 0, "remapChannel swaps Ch 6 and Ch 5");
+        MidiEditorModel swapReparsed = MidiEditorModel.parse(remapModel.toFileBytes());
+        List<MidiEditorModel.ChannelSummary> afterSwap = swapReparsed.analyzeChannels();
+        assertEquals(ch6NotesBeforeSwap, afterSwap.get(4).noteCount, "Ch 5 received Ch 6 notes after swap");
+        assertEquals(ch5NotesBeforeSwap, afterSwap.get(5).noteCount, "Ch 6 received Ch 5 notes after swap");
+        int merged = swapReparsed.remapChannel(5, 4, false); // Merge Ch 6 into Ch 5
+        assertTrue(merged > 0, "remapChannel merges Ch 6 into Ch 5");
+        List<MidiEditorModel.ChannelSummary> afterMerge = swapReparsed.analyzeChannels();
+        assertTrue(!afterMerge.get(5).active, "Ch 6 empty after merge");
+        assertEquals(ch6NotesBeforeSwap + ch5NotesBeforeSwap, afterMerge.get(4).noteCount,
+                "Ch 5 holds combined notes after merge");
+
         passed++;
         System.out.println("PASS: testGenericMidiEditorModel");
     }
