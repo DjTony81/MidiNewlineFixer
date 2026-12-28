@@ -303,7 +303,7 @@ public final class ChordEditorDialog extends JDialog {
         // Right: timeline panel
         JPanel right = new JPanel(new BorderLayout(4, 4));
         right.setBorder(BorderFactory.createTitledBorder(
-                "Timeline Misure / Beat — Trascina accordi per spostare, doppio clic per aggiungere/modificare"));
+                "Timeline Misure / Beat — Trascina accordi (Ctrl = +successivi, Ctrl+Shift = tutti), doppio clic = aggiungi/modifica"));
 
         timelineScroll = new JScrollPane(timelinePanel,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
@@ -957,6 +957,51 @@ public final class ChordEditorDialog extends JDialog {
 
     // ==================== Timeline Panel ====================
 
+    static final int DRAG_MODE_SINGLE = 0;
+    static final int DRAG_MODE_FOLLOWING = 1;
+    static final int DRAG_MODE_ALL = 2;
+    private static final long MAX_MIDI_VLQ_TICK = 0x0FFFFFFFL;
+
+    static long computeGroupDragDelta(List<MidiEditorModel.MidiEventItem> chords,
+            int anchorIdx, long targetAnchorTick, int dragMode) {
+        if (chords == null || anchorIdx < 0 || anchorIdx >= chords.size()) {
+            return 0L;
+        }
+        int from = (dragMode == DRAG_MODE_ALL) ? 0 : anchorIdx;
+        int to = (dragMode == DRAG_MODE_SINGLE) ? anchorIdx : (chords.size() - 1);
+        long minOrig = Long.MAX_VALUE;
+        long maxOrig = Long.MIN_VALUE;
+        for (int i = from; i <= to; i++) {
+            long t = chords.get(i).tick;
+            if (t < minOrig) {
+                minOrig = t;
+            }
+            if (t > maxOrig) {
+                maxOrig = t;
+            }
+        }
+        long rawDelta = targetAnchorTick - chords.get(anchorIdx).tick;
+        long minDelta = -minOrig;
+        long maxDelta = MAX_MIDI_VLQ_TICK - maxOrig;
+        return Math.max(minDelta, Math.min(maxDelta, rawDelta));
+    }
+
+    static int applyGroupDrag(List<MidiEditorModel.MidiEventItem> chords,
+            int anchorIdx, long targetAnchorTick, int dragMode) {
+        long delta = computeGroupDragDelta(chords, anchorIdx, targetAnchorTick, dragMode);
+        if (delta == 0L) {
+            return 0;
+        }
+        int from = (dragMode == DRAG_MODE_ALL) ? 0 : anchorIdx;
+        int to = (dragMode == DRAG_MODE_SINGLE) ? anchorIdx : (chords.size() - 1);
+        int count = 0;
+        for (int i = from; i <= to; i++) {
+            chords.get(i).tick += delta;
+            count++;
+        }
+        return count;
+    }
+
     private final class ChordTimelinePanel extends JPanel {
         private static final int LEFT_MARGIN = 16;
         private static final int RULER_HEIGHT = 42;
@@ -969,6 +1014,9 @@ public final class ChordEditorDialog extends JDialog {
         private final List<MidiEditorModel.MidiEventItem> chordRectItems = new ArrayList<MidiEditorModel.MidiEventItem>();
 
         private MidiEditorModel.MidiEventItem draggingChord = null;
+        private int draggingAnchorIdx = -1;
+        private int dragGroupMode = DRAG_MODE_SINGLE;
+        private long dragDelta = 0L;
         private long dragPreviewTick = -1L;
         private int dragStartX = 0;
         private boolean dragMoved = false;
@@ -986,6 +1034,9 @@ public final class ChordEditorDialog extends JDialog {
                     if (hit != null) {
                         selectedChord = hit;
                         draggingChord = hit;
+                        draggingAnchorIdx = tableModel.rows.indexOf(hit);
+                        dragGroupMode = DRAG_MODE_SINGLE;
+                        dragDelta = 0L;
                         dragPreviewTick = hit.tick;
                         dragStartX = e.getX();
                         dragMoved = false;
@@ -1007,7 +1058,12 @@ public final class ChordEditorDialog extends JDialog {
                         dragMoved = true;
                     }
                     if (dragMoved) {
-                        dragPreviewTick = maybeSnap(xToTick(e.getX()));
+                        dragGroupMode = e.isControlDown()
+                                ? (e.isShiftDown() ? DRAG_MODE_ALL : DRAG_MODE_FOLLOWING)
+                                : DRAG_MODE_SINGLE;
+                        long snapped = maybeSnap(xToTick(e.getX()));
+                        dragDelta = computeGroupDragDelta(tableModel.rows, draggingAnchorIdx, snapped, dragGroupMode);
+                        dragPreviewTick = draggingChord.tick + dragDelta;
                         setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
                         repaint();
                     }
@@ -1016,18 +1072,35 @@ public final class ChordEditorDialog extends JDialog {
                 @Override
                 public void mouseReleased(MouseEvent e) {
                     setCursor(Cursor.getDefaultCursor());
-                    if (draggingChord != null && dragMoved && dragPreviewTick >= 0L
-                            && dragPreviewTick != draggingChord.tick) {
-                        draggingChord.tick = dragPreviewTick;
-                        markDirty("Spostato accordo '" + MidiEditorModel.getChordText(draggingChord)
-                                + "' a " + timeSigMap.formatMeasureBeat(dragPreviewTick) + ".");
-                        draggingChord = null;
-                        dragPreviewTick = -1L;
-                        refreshAll();
-                        restartPlaybackIfPlaying();
-                        return;
+                    if (draggingChord != null && dragMoved && dragPreviewTick >= 0L && dragDelta != 0L) {
+                        int mode = dragGroupMode;
+                        long delta = dragDelta;
+                        int movedCount = applyGroupDrag(tableModel.rows, draggingAnchorIdx, dragPreviewTick, mode);
+                        if (movedCount > 0) {
+                            if (mode == DRAG_MODE_ALL) {
+                                markDirty("Spostati tutti i " + movedCount + " accordi di "
+                                        + (delta >= 0 ? "+" : "") + delta + " tick.");
+                            } else if (mode == DRAG_MODE_FOLLOWING) {
+                                markDirty("Spostati " + movedCount + " accordi (da questo in poi) di "
+                                        + (delta >= 0 ? "+" : "") + delta + " tick.");
+                            } else {
+                                markDirty("Spostato accordo '" + MidiEditorModel.getChordText(draggingChord)
+                                        + "' a " + timeSigMap.formatMeasureBeat(dragPreviewTick) + ".");
+                            }
+                            draggingChord = null;
+                            draggingAnchorIdx = -1;
+                            dragGroupMode = DRAG_MODE_SINGLE;
+                            dragDelta = 0L;
+                            dragPreviewTick = -1L;
+                            refreshAll();
+                            restartPlaybackIfPlaying();
+                            return;
+                        }
                     }
                     draggingChord = null;
+                    draggingAnchorIdx = -1;
+                    dragGroupMode = DRAG_MODE_SINGLE;
+                    dragDelta = 0L;
                     dragPreviewTick = -1L;
                     repaint();
                 }
@@ -1215,7 +1288,11 @@ public final class ChordEditorDialog extends JDialog {
 
             for (int i = 0; i < chords.size(); i++) {
                 MidiEditorModel.MidiEventItem ev = chords.get(i);
-                long drawTick = (ev == draggingChord && dragPreviewTick >= 0L) ? dragPreviewTick : ev.tick;
+                boolean inDragGroup = (draggingChord != null && dragMoved && draggingAnchorIdx >= 0
+                        && (dragGroupMode == DRAG_MODE_ALL
+                            || (dragGroupMode == DRAG_MODE_FOLLOWING && i >= draggingAnchorIdx)
+                            || ev == draggingChord));
+                long drawTick = inDragGroup ? (ev.tick + dragDelta) : ev.tick;
                 int x = tickToX(drawTick);
                 String text = MidiEditorModel.getChordText(ev);
                 if (text.isEmpty()) text = "NoChords";
@@ -1239,7 +1316,7 @@ public final class ChordEditorDialog extends JDialog {
                 Color fill = isNoChord
                         ? (isSel ? new Color(235, 195, 120) : new Color(245, 228, 190))
                         : (isSel ? new Color(55, 120, 215) : new Color(215, 232, 255));
-                Color border = isSel
+                Color border = (isSel || inDragGroup)
                         ? new Color(220, 95, 0)
                         : (isNoChord ? new Color(165, 120, 50) : new Color(70, 120, 190));
                 Color fg = (isSel && !isNoChord) ? Color.WHITE : new Color(25, 35, 55);
@@ -1247,7 +1324,7 @@ public final class ChordEditorDialog extends JDialog {
                 g.setColor(fill);
                 g.fillRoundRect(x, y, pillW, pillH, 8, 8);
                 g.setColor(border);
-                g.setStroke(new BasicStroke(isSel ? 2.2f : 1.2f));
+                g.setStroke(new BasicStroke((isSel || inDragGroup) ? 2.2f : 1.2f));
                 g.drawRoundRect(x, y, pillW, pillH, 8, 8);
                 g.setStroke(new BasicStroke(1.0f));
 

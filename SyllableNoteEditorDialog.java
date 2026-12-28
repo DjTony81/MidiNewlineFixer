@@ -88,7 +88,7 @@ public class SyllableNoteEditorDialog extends JDialog {
     private static final int RULER_HEIGHT = 24;
     private static final long MAX_MIDI_VLQ_TICK = 0x0FFFFFFFL;
 
-    private static final class SyllableRow {
+    static final class SyllableRow {
         final int trackIndex;
         final int eventIndex;
         final long originalTick;
@@ -357,7 +357,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         rollScroll.getHorizontalScrollBar().setUnitIncrement(32);
         rollScroll.getVerticalScrollBar().setUnitIncrement(24);
         rollScroll.setBorder(BorderFactory.createTitledBorder(
-                "Piano Roll — Nota: aggancia | Rettangolo sillaba: clic interno = dividi, bordo sinistro = unisci col prec., trascina = sposta"));
+                "Piano Roll — Nota: aggancia | Sillaba: clic = dividi/unisci, trascina = sposta (Ctrl = +successivi, Ctrl+Shift = tutti)"));
 
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tableScroll, rollScroll);
         split.setDividerLocation(310);
@@ -589,6 +589,42 @@ public class SyllableNoteEditorDialog extends JDialog {
         Rectangle view = rollScroll.getViewport().getViewRect();
         int targetX = Math.max(0, x - view.width / 3);
         pianoRoll.scrollRectToVisible(new Rectangle(targetX, view.y, view.width, Math.max(1, view.height)));
+    }
+
+    static final int DRAG_MODE_SINGLE = 0;
+    static final int DRAG_MODE_FOLLOWING = 1;
+    static final int DRAG_MODE_ALL = 2;
+
+    static long shiftSyllableTicksFromSnapshot(List<SyllableRow> rows, long[] startTicks,
+            int anchorIdx, long targetAnchorTick, int dragMode) {
+        if (rows == null || startTicks == null || rows.size() != startTicks.length
+                || anchorIdx < 0 || anchorIdx >= rows.size()) {
+            return 0L;
+        }
+        int from = (dragMode == DRAG_MODE_ALL) ? 0 : anchorIdx;
+        int to = (dragMode == DRAG_MODE_SINGLE) ? anchorIdx : (rows.size() - 1);
+        long minOrig = Long.MAX_VALUE;
+        long maxOrig = Long.MIN_VALUE;
+        for (int i = from; i <= to; i++) {
+            if (startTicks[i] < minOrig) {
+                minOrig = startTicks[i];
+            }
+            if (startTicks[i] > maxOrig) {
+                maxOrig = startTicks[i];
+            }
+        }
+        long rawDelta = targetAnchorTick - startTicks[anchorIdx];
+        long minDelta = -minOrig;
+        long maxDelta = MAX_MIDI_VLQ_TICK - maxOrig;
+        long delta = Math.max(minDelta, Math.min(maxDelta, rawDelta));
+        for (int i = 0; i < rows.size(); i++) {
+            if (i >= from && i <= to) {
+                rows.get(i).tick = startTicks[i] + delta;
+            } else {
+                rows.get(i).tick = startTicks[i];
+            }
+        }
+        return delta;
     }
 
     private void snapSyllableToTick(int idx, long newTick, boolean allowAutoAdvance) {
@@ -1819,6 +1855,8 @@ public class SyllableNoteEditorDialog extends JDialog {
     private final class PianoRollPanel extends JPanel {
         private MidiFixer.MidiNote hoveredNote = null;
         private int draggingSyllableIdx = -1;
+        private long[] dragStartTicks = null;
+        private boolean dirtyBeforeDrag = false;
         private int pressX = 0;
         private int pressY = 0;
         private boolean didDragSyllable = false;
@@ -1900,6 +1938,11 @@ public class SyllableNoteEditorDialog extends JDialog {
                         if (sh != null) {
                             selectSyllable(sh.index, false);
                             draggingSyllableIdx = sh.index;
+                            dirtyBeforeDrag = dirty;
+                            dragStartTicks = new long[syllables.size()];
+                            for (int i = 0; i < syllables.size(); i++) {
+                                dragStartTicks[i] = syllables.get(i).tick;
+                            }
                             if (sh.exactHit) {
                                 pendingPillHit = sh;
                             }
@@ -1930,7 +1973,10 @@ public class SyllableNoteEditorDialog extends JDialog {
                         }
                         long tick = xToTick(e.getX());
                         boolean isFree = syllables.get(draggingSyllableIdx).freeText;
-                        if (!isFree && !e.isShiftDown()) {
+                        int dragMode = e.isControlDown()
+                                ? (e.isShiftDown() ? DRAG_MODE_ALL : DRAG_MODE_FOLLOWING)
+                                : DRAG_MODE_SINGLE;
+                        if (!isFree && !(e.isShiftDown() && !e.isControlDown())) {
                             // Magnetic snap to nearest note onset within 16 pixels
                             long bestTick = tick;
                             int bestPx = 16;
@@ -1944,7 +1990,27 @@ public class SyllableNoteEditorDialog extends JDialog {
                             }
                             tick = bestTick;
                         }
-                        snapSyllableToTick(draggingSyllableIdx, tick, false);
+                        if (dragStartTicks != null && dragStartTicks.length == syllables.size()) {
+                            long delta = shiftSyllableTicksFromSnapshot(
+                                    syllables, dragStartTicks, draggingSyllableIdx, tick, dragMode);
+                            dirty = dirtyBeforeDrag || (delta != 0L);
+                            if (!syllables.isEmpty()) {
+                                tableModel.fireTableRowsUpdated(0, syllables.size() - 1);
+                            }
+                            pianoRoll.repaint();
+                            if (dragMode == DRAG_MODE_ALL) {
+                                statusLabel.setText("Ctrl+Shift: spostate tutte le " + syllables.size()
+                                        + " sillabe di " + (delta >= 0 ? "+" : "") + delta + " tick.");
+                            } else if (dragMode == DRAG_MODE_FOLLOWING) {
+                                int movedCount = syllables.size() - draggingSyllableIdx;
+                                statusLabel.setText("Ctrl: spostate " + movedCount
+                                        + " sillabe (da questa in poi) di " + (delta >= 0 ? "+" : "") + delta + " tick.");
+                            } else {
+                                updateStatus();
+                            }
+                        } else {
+                            snapSyllableToTick(draggingSyllableIdx, tick, false);
+                        }
                     }
                 }
 
@@ -1964,6 +2030,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                         repaint();
                     }
                     draggingSyllableIdx = -1;
+                    dragStartTicks = null;
                     pendingPillHit = null;
                     didDragSyllable = false;
                 }
