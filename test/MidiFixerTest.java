@@ -1934,6 +1934,31 @@ public class MidiFixerTest {
                         && containsByteSequence(textChordsRes.outputBytes, new byte[]{(byte) 0xFF, 0x01, 0x01, 'A'}),
                 "Track named 'Chords' must convert 'Do'/'La' to 'C'/'A' on Text export");
 
+        // Track named 'Lyrics and Chords' must preserve sung lyrics on Tune1000 export
+        byte[] mixedTrackSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x03, "Lyrics and Chords".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x05, "Hello ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "world\r".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(0, 0x01, "G 7".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toTune1000 = new MidiFixer.Options();
+        toTune1000.outputFormat = MidiFixer.OutputLyricFormat.TUNE1000;
+        MidiFixer.Result mixedRes = MidiFixer.fixBytes(mixedTrackSrc, toTune1000);
+        assertTrue(containsByteSequence(mixedRes.outputBytes, "Hello ".getBytes(StandardCharsets.ISO_8859_1))
+                        && !containsByteSequence(mixedRes.outputBytes, "%Hello".getBytes(StandardCharsets.ISO_8859_1))
+                        && containsByteSequence(mixedRes.outputBytes, "%Cm7".getBytes(StandardCharsets.ISO_8859_1)),
+                "Track named 'Lyrics and Chords' must preserve lyrics and convert chords on Tune1000 export");
+
+        // Comma-separated lyric 'A, (yeah)' must NOT be misread as a chord
+        assertTrue(!MidiFixer.isChordEvent(null, 0x01, "A, (yeah)".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Comma-separated lyric 'A, (yeah)' must not be misread as a chord");
+
+        // Detached bass note in multi-chord phrase 'C G min / C#' binds bass to G min
+        assertEquals("%C Gm/C#", MidiFixer.formatChordForOutput("C G min / C#", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Multi-chord phrase 'C G min / C#' must bind slash bass as '%C Gm/C#'");
+
         // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
         MidiFixer.Options wxToWb = new MidiFixer.Options();
         wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;

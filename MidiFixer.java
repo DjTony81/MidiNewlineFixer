@@ -2888,19 +2888,28 @@ public final class MidiFixer {
         return (preserveBrackets && !formatted.isEmpty()) ? ("[" + formatted + "]") : formatted;
     }
 
-    private static String formatChordPhrase(String phrase, boolean wxStyle) {
-        if (phrase == null || phrase.isEmpty()) {
-            return "";
-        }
-        if (isSingleChordToken(phrase)) {
-            return formatSingleChordSymbol(phrase, wxStyle);
-        }
-        String[] rawTokens = phrase.split("\\s+");
+    private static List<String> groupChordTokens(String segment) {
         List<String> grouped = new ArrayList<String>();
+        if (segment == null) {
+            return grouped;
+        }
+        String trimmed = segment.trim();
+        if (trimmed.isEmpty()) {
+            return grouped;
+        }
+        String[] rawTokens = trimmed.split("\\s+");
         for (int i = 0; i < rawTokens.length; i++) {
             String tok = rawTokens[i];
             if (tok.isEmpty()) {
                 continue;
+            }
+            if (tok.equals("/") && !grouped.isEmpty() && i + 1 < rawTokens.length) {
+                String mergedSlash = grouped.get(grouped.size() - 1) + " / " + rawTokens[i + 1];
+                if (isSingleChordToken(mergedSlash)) {
+                    grouped.set(grouped.size() - 1, mergedSlash);
+                    i++;
+                    continue;
+                }
             }
             if (!grouped.isEmpty()) {
                 String merged = grouped.get(grouped.size() - 1) + " " + tok;
@@ -2911,6 +2920,17 @@ public final class MidiFixer {
             }
             grouped.add(tok);
         }
+        return grouped;
+    }
+
+    private static String formatChordPhrase(String phrase, boolean wxStyle) {
+        if (phrase == null || phrase.isEmpty()) {
+            return "";
+        }
+        if (isSingleChordToken(phrase)) {
+            return formatSingleChordSymbol(phrase, wxStyle);
+        }
+        List<String> grouped = groupChordTokens(phrase);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < grouped.size(); i++) {
             if (i > 0) {
@@ -3474,8 +3494,11 @@ public final class MidiFixer {
                 if (metaType == META_TEXT || metaType == META_LYRIC) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
                     boolean textLyricsFormat = isTextOutputFormat(targetFormat);
+                    boolean isChordTrack = trackName != null
+                            && (trackName.toLowerCase(Locale.ROOT).contains("chord")
+                                || trackName.toLowerCase(Locale.ROOT).contains("accord"));
                     boolean skipMeta = isSoftKaraokeMetadata(metaType, pay);
-                    if (!skipMeta && isChordEvent(trackName, metaType, pay, metaType == META_TEXT && !textLyricsFormat)) {
+                    if (!skipMeta && isChordEvent(null, metaType, pay, metaType == META_TEXT && (!textLyricsFormat || isChordTrack))) {
                         String formatted = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), targetFormat);
                         if (!formatted.isEmpty()) {
                             byte[] np = formatted.getBytes(MIDI_TEXT_CHARSET);
@@ -5950,30 +5973,26 @@ public final class MidiFixer {
         if (isSingleChordToken(text)) {
             return allowAmbiguousSingle || !isAmbiguousWord(text);
         }
-        String[] tokens = text.split("[\\s|,]+");
-        List<String> grouped = new ArrayList<String>();
-        for (String tok : tokens) {
-            if (tok.isEmpty() || tok.equals("-") || tok.equals("/")) {
-                continue;
-            }
-            if (!grouped.isEmpty()) {
-                String merged = grouped.get(grouped.size() - 1) + " " + tok;
-                if (isSingleChordToken(merged)) {
-                    grouped.set(grouped.size() - 1, merged);
+        String[] segments = text.split("[|,]+");
+        int totalCount = 0;
+        String singleToken = null;
+        for (String seg : segments) {
+            List<String> grouped = groupChordTokens(seg);
+            for (String tok : grouped) {
+                if (tok.equals("-") || tok.equals("/")) {
                     continue;
                 }
+                if (!isSingleChordToken(tok)) {
+                    return false;
+                }
+                totalCount++;
+                singleToken = tok;
             }
-            grouped.add(tok);
         }
-        if (grouped.isEmpty()) {
+        if (totalCount == 0) {
             return false;
         }
-        for (String tok : grouped) {
-            if (!isSingleChordToken(tok)) {
-                return false;
-            }
-        }
-        if (grouped.size() == 1 && !allowAmbiguousSingle && isAmbiguousWord(grouped.get(0))) {
+        if (totalCount == 1 && !allowAmbiguousSingle && isAmbiguousWord(singleToken)) {
             return false;
         }
         return true;
