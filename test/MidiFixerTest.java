@@ -2921,6 +2921,44 @@ public class MidiFixerTest {
         assertEquals("C_maj", MidiEditorModel.getChordText(mUndRe.getChordEvents().get(0)),
                 "literal underscore preserved through export/import");
 
+        // 16. Group drag (Ctrl = following, Ctrl+Shift = all, clamped at tick 0) in Chord & Lyric editors
+        MidiEditorModel mDrag = MidiEditorModel.parse(smf);
+        mDrag.addChordEvent(0, 200L, "C", MidiEditorModel.ChordFormat.TEXT_META);
+        mDrag.addChordEvent(0, 500L, "F", MidiEditorModel.ChordFormat.TEXT_META);
+        mDrag.addChordEvent(0, 900L, "G7", MidiEditorModel.ChordFormat.TEXT_META);
+        List<MidiEditorModel.MidiEventItem> dragChords = mDrag.getChordEvents();
+        // Ctrl+drag on middle chord (500 -> 620, +120): moves index 1 & 2, leaves index 0 at 200
+        int movedFollow = ChordEditorDialog.applyGroupDrag(dragChords, 1, 620L, ChordEditorDialog.DRAG_MODE_FOLLOWING);
+        assertEquals(2, movedFollow, "Ctrl+drag moves anchor and following chords only");
+        assertEquals(200L, dragChords.get(0).tick, "Ctrl+drag keeps previous chord untouched");
+        assertEquals(620L, dragChords.get(1).tick, "Ctrl+drag moves anchor chord by +120");
+        assertEquals(1020L, dragChords.get(2).tick, "Ctrl+drag moves following chord by +120");
+        // Ctrl+Shift+drag left past 0 (620 -> 100, raw -520, clamped to -200 because first chord is at 200)
+        int movedAll = ChordEditorDialog.applyGroupDrag(dragChords, 1, 100L, ChordEditorDialog.DRAG_MODE_ALL);
+        assertEquals(3, movedAll, "Ctrl+Shift+drag moves all chords");
+        assertEquals(0L, dragChords.get(0).tick, "Ctrl+Shift+drag clamps earliest chord at tick 0");
+        assertEquals(420L, dragChords.get(1).tick, "Ctrl+Shift+drag preserves relative spacing for anchor");
+        assertEquals(820L, dragChords.get(2).tick, "Ctrl+Shift+drag preserves relative spacing for following");
+
+        // Same group-drag verification for SyllableNoteEditorDialog
+        List<SyllableNoteEditorDialog.SyllableRow> sylRows = new ArrayList<SyllableNoteEditorDialog.SyllableRow>();
+        sylRows.add(new SyllableNoteEditorDialog.SyllableRow(0, 100L, "A", false));
+        sylRows.add(new SyllableNoteEditorDialog.SyllableRow(0, 400L, "B", false));
+        sylRows.add(new SyllableNoteEditorDialog.SyllableRow(0, 700L, "C", false));
+        long[] snap = new long[]{100L, 400L, 700L};
+        long dFollow = SyllableNoteEditorDialog.shiftSyllableTicksFromSnapshot(
+                sylRows, snap, 1, 550L, SyllableNoteEditorDialog.DRAG_MODE_FOLLOWING);
+        assertEquals(150L, dFollow, "Lyric Ctrl+drag delta is +150");
+        assertEquals(100L, sylRows.get(0).tick, "Lyric Ctrl+drag leaves previous syllable untouched");
+        assertEquals(550L, sylRows.get(1).tick, "Lyric Ctrl+drag moves anchor syllable by +150");
+        assertEquals(850L, sylRows.get(2).tick, "Lyric Ctrl+drag moves following syllable by +150");
+        long dAll = SyllableNoteEditorDialog.shiftSyllableTicksFromSnapshot(
+                sylRows, snap, 1, 0L, SyllableNoteEditorDialog.DRAG_MODE_ALL);
+        assertEquals(-100L, dAll, "Lyric Ctrl+Shift+drag clamps delta at -100 to keep tick >= 0");
+        assertEquals(0L, sylRows.get(0).tick, "Lyric Ctrl+Shift+drag moves first syllable to 0");
+        assertEquals(300L, sylRows.get(1).tick, "Lyric Ctrl+Shift+drag preserves anchor offset");
+        assertEquals(600L, sylRows.get(2).tick, "Lyric Ctrl+Shift+drag preserves following offset");
+
         passed++;
         System.out.println("PASS: testChordEditorGridAndBarSheetImportExport");
     }
