@@ -2866,7 +2866,7 @@ public final class MidiFixer {
                 if (i == clean.length() || ch == '|' || ch == ',') {
                     String part = clean.substring(start, i).trim();
                     if (!part.isEmpty()) {
-                        sb.append(formatSingleChordSymbol(part, wxStyle));
+                        sb.append(formatChordPhrase(part, wxStyle));
                     }
                     if (i < clean.length()) {
                         sb.append(ch == '|' ? " | " : ", ");
@@ -2881,11 +2881,44 @@ public final class MidiFixer {
             return (preserveBrackets && !out.isEmpty()) ? ("[" + out + "]") : out;
         }
 
-        String formatted = formatSingleChordSymbol(clean, wxStyle);
+        String formatted = formatChordPhrase(clean, wxStyle);
         if (percentPrefix && !formatted.isEmpty()) {
             return "%" + formatted;
         }
         return (preserveBrackets && !formatted.isEmpty()) ? ("[" + formatted + "]") : formatted;
+    }
+
+    private static String formatChordPhrase(String phrase, boolean wxStyle) {
+        if (phrase == null || phrase.isEmpty()) {
+            return "";
+        }
+        if (isSingleChordToken(phrase)) {
+            return formatSingleChordSymbol(phrase, wxStyle);
+        }
+        String[] rawTokens = phrase.split("\\s+");
+        List<String> grouped = new ArrayList<String>();
+        for (int i = 0; i < rawTokens.length; i++) {
+            String tok = rawTokens[i];
+            if (tok.isEmpty()) {
+                continue;
+            }
+            if (!grouped.isEmpty()) {
+                String merged = grouped.get(grouped.size() - 1) + " " + tok;
+                if (isSingleChordToken(merged)) {
+                    grouped.set(grouped.size() - 1, merged);
+                    continue;
+                }
+            }
+            grouped.add(tok);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < grouped.size(); i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            sb.append(formatSingleChordSymbol(grouped.get(i), wxStyle));
+        }
+        return sb.toString();
     }
 
     private static String parseChordNoteName(String s, int[] outEnd) {
@@ -3436,7 +3469,9 @@ public final class MidiFixer {
                 int nextPos = payloadStart + (int) lenRes.value;
                 if (metaType == META_TEXT || metaType == META_LYRIC) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
-                    if (isChordEvent(null, metaType, pay, metaType == META_TEXT)) {
+                    boolean textLyricsFormat = isTextOutputFormat(targetFormat);
+                    boolean skipMeta = isSoftKaraokeMetadata(metaType, pay);
+                    if (!skipMeta && isChordEvent(null, metaType, pay, metaType == META_TEXT && !textLyricsFormat)) {
                         String formatted = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), targetFormat);
                         if (!formatted.isEmpty()) {
                             byte[] np = formatted.getBytes(MIDI_TEXT_CHARSET);
@@ -3575,7 +3610,10 @@ public final class MidiFixer {
                 || resolvedOut == OutputLyricFormat.TUNE1000
                 || resolvedOut == OutputLyricFormat.GENERALMUSIC_WX
                 || resolvedOut == OutputLyricFormat.YAMAHA_XF);
+        boolean explicitOutput = (options != null && options.outputFormat != null
+                && options.outputFormat != OutputLyricFormat.KEEP);
         boolean formatChanges = specialOutput
+                || explicitOutput
                 || (baseIn == InputLyricSource.WORDBOX && resolvedOut != OutputLyricFormat.WORDBOX)
                 || (baseIn == InputLyricSource.LYRIC && resolvedOut != OutputLyricFormat.LYRIC)
                 || (baseIn == InputLyricSource.TEXT && resolvedOut != OutputLyricFormat.TEXT);

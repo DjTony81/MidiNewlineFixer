@@ -1887,6 +1887,30 @@ public class MidiFixerTest {
                 "GEM WX 'C min7-5' -> WORDBOX 'Cm7b5'");
         assertEquals("Cm7", MidiFixer.formatChordForOutput("Do min7", MidiFixer.OutputLyricFormat.WORDBOX),
                 "Italian 'Do min7' -> WORDBOX 'Cm7'");
+        assertEquals("%Dm G7", MidiFixer.formatChordForOutput("%Dm G7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Space-separated chords '%Dm G7' stay separated on Tune1000 export");
+        assertEquals("Cm7 G7", MidiFixer.formatChordForOutput("C min7 G 7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Space-separated GEM WX chords 'C min7 G 7' -> 'Cm7 G7'");
+
+        // Soft Karaoke export must NOT rewrite sung Italian word 'la' into chord 'A'
+        byte[] italianKarSrc = buildSmf(buildTrack(
+                metaEvent(0, 0x05, "Canta ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "la ".getBytes(StandardCharsets.ISO_8859_1)),
+                metaEvent(120, 0x05, "vita\r".getBytes(StandardCharsets.ISO_8859_1)),
+                endOfTrack(10)
+        ));
+        MidiFixer.Options toKar = new MidiFixer.Options();
+        toKar.outputFormat = MidiFixer.OutputLyricFormat.SOFT_KARAOKE;
+        MidiFixer.Result karRes = MidiFixer.fixBytes(italianKarSrc, toKar);
+        assertTrue(containsByteSequence(karRes.outputBytes, "la ".getBytes(StandardCharsets.ISO_8859_1)),
+                "Soft Karaoke export must preserve sung word 'la' without converting it to chord 'A'");
+
+        // Explicit LYRIC export converts 'C min7' chords even when input lyrics are already FF 05
+        MidiFixer.Options toLyric = new MidiFixer.Options();
+        toLyric.outputFormat = MidiFixer.OutputLyricFormat.LYRIC;
+        MidiFixer.Result lyricFromWx = MidiFixer.fixBytes(wxOut.outputBytes, toLyric);
+        assertTrue(containsByteSequence(lyricFromWx.outputBytes, "Cm7".getBytes(StandardCharsets.ISO_8859_1)),
+                "Explicit LYRIC export converts 'C min7' chord to 'Cm7'");
 
         // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
         MidiFixer.Options wxToWb = new MidiFixer.Options();
