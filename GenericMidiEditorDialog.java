@@ -233,6 +233,15 @@ public final class GenericMidiEditorDialog extends JDialog {
 
         mixerTable.setRowHeight(24);
         mixerTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        // Combo editor for MIDI channel (1-16)
+        Integer[] chChoices = new Integer[16];
+        for (int i = 0; i < 16; i++) {
+            chChoices[i] = i + 1;
+        }
+        JComboBox<Integer> chCombo = new JComboBox<Integer>(chChoices);
+        TableColumn chCol = mixerTable.getColumnModel().getColumn(0);
+        chCol.setCellEditor(new DefaultCellEditor(chCombo));
+        chCol.setPreferredWidth(58);
         // Combo editor for GM instruments
         String[] gmChoices = new String[128];
         for (int i = 0; i < 128; i++) {
@@ -242,7 +251,6 @@ public final class GenericMidiEditorDialog extends JDialog {
         TableColumn progCol = mixerTable.getColumnModel().getColumn(3);
         progCol.setCellEditor(new DefaultCellEditor(gmCombo));
         progCol.setPreferredWidth(230);
-        mixerTable.getColumnModel().getColumn(0).setPreferredWidth(55);
         mixerTable.getColumnModel().getColumn(1).setPreferredWidth(145);
         mixerTable.getColumnModel().getColumn(2).setPreferredWidth(55);
         mixerTable.getColumnModel().getColumn(4).setPreferredWidth(70);
@@ -254,7 +262,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         mixerTable.getColumnModel().getColumn(10).setPreferredWidth(50);
 
         p.add(new JScrollPane(mixerTable), BorderLayout.CENTER);
-        JLabel hint = new JLabel("Modifica Strumento GM, Volume (0-127), Pan (0=L, 64=C, 127=R), Reverb, Chorus o Trasponi (± semitoni) direttamente in tabella.");
+        JLabel hint = new JLabel("Modifica Canale MIDI (Ch 1-16), Strumento GM, Volume (0-127), Pan (0=L, 64=C, 127=R), Reverb, Chorus o Trasponi (± semitoni) direttamente in tabella.");
         hint.setForeground(new Color(90, 90, 90));
         p.add(hint, BorderLayout.SOUTH);
         return p;
@@ -1395,6 +1403,7 @@ public final class GenericMidiEditorDialog extends JDialog {
         @Override
         public boolean isCellEditable(int r, int c) {
             MidiEditorModel.ChannelSummary cs = rows.get(r);
+            if (c == 0) return cs.active;
             if (c == 3 && cs.channel == 9) return false;
             if (c == 8 && cs.channel == 9) return false;
             return c >= 3;
@@ -1427,6 +1436,69 @@ public final class GenericMidiEditorDialog extends JDialog {
             if (r < 0 || r >= rows.size()) return;
             MidiEditorModel.ChannelSummary cs = rows.get(r);
             int ch = cs.channel;
+            if (c == 0) {
+                if (val == null || !cs.active) return;
+                int targetOneBased;
+                try {
+                    targetOneBased = Integer.parseInt(val.toString().trim());
+                } catch (NumberFormatException ignored) {
+                    return;
+                }
+                int targetCh = Math.max(1, Math.min(16, targetOneBased)) - 1;
+                if (targetCh == ch) {
+                    return;
+                }
+                List<MidiEditorModel.ChannelSummary> all = model.analyzeChannels();
+                boolean targetActive = all.get(targetCh).active;
+                boolean swap = false;
+                if (targetActive) {
+                    Object[] options = {
+                        "Scambia Ch " + (ch + 1) + " \u2194 Ch " + (targetCh + 1),
+                        "Unisci in Ch " + (targetCh + 1),
+                        "Annulla"
+                    };
+                    int choice = JOptionPane.showOptionDialog(
+                            GenericMidiEditorDialog.this,
+                            "Il canale MIDI " + (targetCh + 1) + " contiene gi\u00e0 eventi ("
+                                    + all.get(targetCh).noteCount + " note).\nCome vuoi procedere?",
+                            "Cambia canale MIDI",
+                            JOptionPane.YES_NO_CANCEL_OPTION,
+                            JOptionPane.QUESTION_MESSAGE,
+                            null,
+                            options,
+                            options[0]);
+                    if (choice == 0) {
+                        swap = true;
+                    } else if (choice == 1) {
+                        swap = false;
+                    } else {
+                        return;
+                    }
+                }
+                int updated = model.remapChannel(ch, targetCh, swap);
+                if (updated > 0) {
+                    if (swap) {
+                        boolean tmpM = channelMuted[ch];
+                        channelMuted[ch] = channelMuted[targetCh];
+                        channelMuted[targetCh] = tmpM;
+                        boolean tmpS = channelSolo[ch];
+                        channelSolo[ch] = channelSolo[targetCh];
+                        channelSolo[targetCh] = tmpS;
+                        markDirty("Canali " + (ch + 1) + " e " + (targetCh + 1) + " scambiati (" + updated + " eventi).");
+                    } else {
+                        if (!targetActive) {
+                            channelMuted[targetCh] = channelMuted[ch];
+                            channelSolo[targetCh] = channelSolo[ch];
+                        }
+                        channelMuted[ch] = false;
+                        channelSolo[ch] = false;
+                        markDirty("Canale " + (ch + 1) + " spostato su canale " + (targetCh + 1) + " (" + updated + " eventi).");
+                    }
+                    refreshAllViews();
+                    restartPlaybackIfPlaying();
+                }
+                return;
+            }
             if (c == 9) {
                 channelMuted[ch] = Boolean.TRUE.equals(val);
                 fireTableCellUpdated(r, c);

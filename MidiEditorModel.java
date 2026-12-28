@@ -645,6 +645,47 @@ public final class MidiEditorModel {
         }
     }
 
+    /**
+     * Moves all channel events from {@code fromChannel} (0..15) to {@code toChannel} (0..15).
+     * When {@code swap} is true, events on {@code toChannel} are simultaneously moved to {@code fromChannel}.
+     * Also updates SMF Meta 0x20 (MIDI Channel Prefix) events accordingly.
+     *
+     * @return number of events updated
+     */
+    public int remapChannel(int fromChannel, int toChannel, boolean swap) {
+        if (fromChannel < 0 || fromChannel > 15 || toChannel < 0 || toChannel > 15 || fromChannel == toChannel) {
+            return 0;
+        }
+        int updated = 0;
+        for (int t = 0; t < tracks.size(); t++) {
+            List<MidiEventItem> evs = tracks.get(t).events;
+            for (int i = 0; i < evs.size(); i++) {
+                MidiEventItem ev = evs.get(i);
+                if (ev.isChannelEvent()) {
+                    int ch = ev.getChannel();
+                    if (ch == fromChannel) {
+                        ev.setChannel(toChannel);
+                        updated++;
+                    } else if (swap && ch == toChannel) {
+                        ev.setChannel(fromChannel);
+                        updated++;
+                    }
+                } else if (ev.status == 0xFF && ev.metaType == 0x20
+                        && ev.payload != null && ev.payload.length == 1) {
+                    int ch = ev.payload[0] & 0x0F;
+                    if (ch == fromChannel) {
+                        ev.payload[0] = (byte) toChannel;
+                        updated++;
+                    } else if (swap && ch == toChannel) {
+                        ev.payload[0] = (byte) fromChannel;
+                        updated++;
+                    }
+                }
+            }
+        }
+        return updated;
+    }
+
     public int removeMutedChannels(boolean[] muted, boolean[] solo) {
         boolean anySolo = false;
         if (solo != null) {
