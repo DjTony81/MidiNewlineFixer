@@ -1978,6 +1978,8 @@ public class MidiFixerTest {
                 "Spaced minor seventh 'C G - 7' must remain recognized as a chord event");
         assertEquals("%C Gm7", MidiFixer.formatChordForOutput("C G - 7", MidiFixer.OutputLyricFormat.TUNE1000),
                 "Spaced minor seventh 'C G - 7' -> Tune1000 '%C Gm7'");
+        assertEquals("C - - G7", MidiFixer.formatChordForOutput("C - - G7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Consecutive dash separators 'C - - G7' must remain intact");
 
         // 6/9 slash chord transposition must transpose both root and bass ('C6/9/E' +2 -> 'D6/9/F#')
         assertEquals("D6/9/F#", MidiEditorModel.transposeChordSymbol("C6/9/E", 2, false),

@@ -2919,6 +2919,7 @@ public final class MidiFixer {
                 }
             }
             if (tok.equals("-") && !grouped.isEmpty() && i + 1 < rawTokens.length
+                    && !rawTokens[i + 1].equals("-") && !rawTokens[i + 1].equals("/")
                     && !isSingleChordToken(rawTokens[i + 1])) {
                 String mergedDash = grouped.get(grouped.size() - 1) + " - " + rawTokens[i + 1];
                 if (isSingleChordToken(mergedDash)) {
