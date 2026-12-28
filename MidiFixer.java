@@ -1568,7 +1568,7 @@ public final class MidiFixer {
                 if (metaType == META_TEXT || metaType == META_LYRIC) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
                     if (isChordEvent(null, metaType, pay, metaType == META_TEXT && sourceMetaType == META_LYRIC)) {
-                        String cleanChord = stripChordWrappers(new String(pay, MIDI_TEXT_CHARSET));
+                        String cleanChord = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), OutputLyricFormat.WORDBOX);
                         if (!cleanChord.isEmpty()) {
                             ByteArrayOutputStream cb = new ByteArrayOutputStream();
                             writeWordBoxChordSysEx(cb, cleanChord.getBytes(MIDI_TEXT_CHARSET));
@@ -1621,6 +1621,18 @@ public final class MidiFixer {
                     // Regenerated cleanly per line
                     pos = nextPos;
                     continue;
+                }
+                if (b == 0xF0 && isWordBoxChordSysEx(trackBytes, payloadStart, payloadLen)) {
+                    String rawChord = new String(
+                            extractWordBoxTextBytes(trackBytes, payloadStart, payloadLen), MIDI_TEXT_CHARSET);
+                    String cleanChord = formatChordForOutput(rawChord, OutputLyricFormat.WORDBOX);
+                    if (!cleanChord.isEmpty()) {
+                        ByteArrayOutputStream cb = new ByteArrayOutputStream();
+                        writeWordBoxChordSysEx(cb, cleanChord.getBytes(MIDI_TEXT_CHARSET));
+                        outEvents.add(new TimedRawEvent(absTick, seq++, cb.toByteArray()));
+                        pos = nextPos;
+                        continue;
+                    }
                 }
                 if (b == 0xF0 && isWordBoxControlSysEx(trackBytes, payloadStart, payloadLen)
                         && payloadLen >= 5 && (trackBytes[payloadStart + 4] & 0xFF) == 0x00) {
@@ -2614,14 +2626,14 @@ public final class MidiFixer {
                     }
                 } else if ((metaType == META_TEXT || metaType == META_LYRIC)
                         && isChordEvent(null, metaType, pay, false)) {
-                    String cleanChord = stripChordWrappers(new String(pay, MIDI_TEXT_CHARSET));
+                    String cleanChord = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), OutputLyricFormat.SOLTON);
                     if (!cleanChord.isEmpty()) {
                         EditTrackEvent cev = new EditTrackEvent();
                         cev.tick = tick;
                         cev.origEventIndex = seq++;
                         cev.isMetaEdit = true;
                         cev.metaType = META_LYRIC;
-                        cev.payload = ("%" + cleanChord).getBytes(MIDI_TEXT_CHARSET);
+                        cev.payload = cleanChord.getBytes(MIDI_TEXT_CHARSET);
                         events.add(cev);
                     }
                 } else {
@@ -2643,15 +2655,16 @@ public final class MidiFixer {
                 int payloadLen = (int) lenRes.value;
                 int nextPos = payloadStart + payloadLen;
                 if (b == 0xF0 && isWordBoxChordSysEx(trackBytes, payloadStart, payloadLen)) {
-                    String cleanChord = stripChordWrappers(new String(
-                            extractWordBoxTextBytes(trackBytes, payloadStart, payloadLen), MIDI_TEXT_CHARSET));
+                    String cleanChord = formatChordForOutput(new String(
+                            extractWordBoxTextBytes(trackBytes, payloadStart, payloadLen), MIDI_TEXT_CHARSET),
+                            OutputLyricFormat.SOLTON);
                     if (!cleanChord.isEmpty()) {
                         EditTrackEvent cev = new EditTrackEvent();
                         cev.tick = tick;
                         cev.origEventIndex = seq++;
                         cev.isMetaEdit = true;
                         cev.metaType = META_LYRIC;
-                        cev.payload = ("%" + cleanChord).getBytes(MIDI_TEXT_CHARSET);
+                        cev.payload = cleanChord.getBytes(MIDI_TEXT_CHARSET);
                         events.add(cev);
                     }
                 } else {
@@ -2823,25 +2836,228 @@ public final class MidiFixer {
         return sb.toString();
     }
 
-    private static String formatGeneralmusicWxChord(String chord) {
-        if (chord == null || chord.isEmpty()) {
-            return chord;
+    /**
+     * Converte una stringa accordo nel formato canonico del formato di output richiesto.
+     * Esempi:
+     * - GEM WX -> WORDBOX: "C min7" -> "Cm7", "F# min / C#" -> "F#m/C#", "G 7" -> "G7"
+     * - WORDBOX -> GEM WX: "Cm7" -> "C min7", "F#m/C#" -> "F# min/C#", "G7" -> "G 7"
+     * - Tune1000 / Solton: "C min7" -> "%Cm7"
+     */
+    public static String formatChordForOutput(String rawChord, OutputLyricFormat targetFormat) {
+        String clean = stripChordWrappers(rawChord);
+        if (clean.isEmpty()) {
+            return "";
         }
-        int rootEnd = 0;
-        char c0 = chord.charAt(0);
-        if (c0 >= 'A' && c0 <= 'G') {
-            rootEnd = 1;
-            if (rootEnd < chord.length() && (chord.charAt(rootEnd) == '#' || chord.charAt(rootEnd) == 'b')) {
-                rootEnd++;
-            }
-            if (rootEnd < chord.length()) {
-                char next = chord.charAt(rootEnd);
-                if (next != ' ' && next != '/') {
-                    return chord.substring(0, rootEnd) + " " + chord.substring(rootEnd);
+        OutputLyricFormat fmt = (targetFormat != null) ? targetFormat : OutputLyricFormat.KEEP;
+        if (fmt == OutputLyricFormat.KEEP) {
+            return clean;
+        }
+        boolean wxStyle = (fmt == OutputLyricFormat.GENERALMUSIC_WX);
+        boolean percentPrefix = (fmt == OutputLyricFormat.TUNE1000 || fmt == OutputLyricFormat.SOLTON);
+        boolean preserveBrackets = !wxStyle && !percentPrefix && fmt != OutputLyricFormat.WORDBOX
+                && rawChord != null && rawChord.trim().startsWith("[") && rawChord.trim().endsWith("]");
+
+        // Preserve multiple chords separated by '|' or ','
+        if (clean.indexOf('|') >= 0 || clean.indexOf(',') >= 0) {
+            StringBuilder sb = new StringBuilder();
+            int start = 0;
+            for (int i = 0; i <= clean.length(); i++) {
+                char ch = (i < clean.length()) ? clean.charAt(i) : '\0';
+                if (i == clean.length() || ch == '|' || ch == ',') {
+                    String part = clean.substring(start, i).trim();
+                    if (!part.isEmpty()) {
+                        sb.append(formatSingleChordSymbol(part, wxStyle));
+                    }
+                    if (i < clean.length()) {
+                        sb.append(ch == '|' ? " | " : ", ");
+                    }
+                    start = i + 1;
                 }
             }
+            String out = sb.toString().trim();
+            if (percentPrefix && !out.isEmpty()) {
+                return "%" + out;
+            }
+            return (preserveBrackets && !out.isEmpty()) ? ("[" + out + "]") : out;
         }
-        return chord;
+
+        String formatted = formatSingleChordSymbol(clean, wxStyle);
+        if (percentPrefix && !formatted.isEmpty()) {
+            return "%" + formatted;
+        }
+        return (preserveBrackets && !formatted.isEmpty()) ? ("[" + formatted + "]") : formatted;
+    }
+
+    private static String parseChordNoteName(String s, int[] outEnd) {
+        if (s == null || s.isEmpty()) {
+            return null;
+        }
+        // Try Italian note names first (case-insensitive)
+        String low = s.toLowerCase(Locale.ROOT);
+        String[][] itMap = {
+            {"sol", "G"}, {"do", "C"}, {"re", "D"}, {"mi", "E"}, {"fa", "F"}, {"la", "A"}, {"si", "B"}
+        };
+        for (int i = 0; i < itMap.length; i++) {
+            String it = itMap[i][0];
+            if (low.startsWith(it)) {
+                int end = it.length();
+                // Avoid matching English "A" or "D" followed by unrelated letters
+                if (end < s.length() && Character.isLetter(s.charAt(end))) {
+                    char nextC = s.charAt(end);
+                    String restLow = low.substring(end);
+                    if (nextC != 'b' && nextC != 'm' && nextC != 'M'
+                            && !restLow.startsWith("min") && !restLow.startsWith("maj")
+                            && !restLow.startsWith("dim") && !restLow.startsWith("aug")
+                            && !restLow.startsWith("sus") && !restLow.startsWith("add")) {
+                        continue;
+                    }
+                }
+                String acc = "";
+                if (end < s.length()) {
+                    char a = s.charAt(end);
+                    if (a == '#' || a == '\u266f') {
+                        acc = "#";
+                        end++;
+                    } else if (a == 'b' || a == '\u266d') {
+                        acc = "b";
+                        end++;
+                    }
+                }
+                outEnd[0] = end;
+                return itMap[i][1] + acc;
+            }
+        }
+        // English note A..G
+        char c0 = s.charAt(0);
+        if (c0 >= 'A' && c0 <= 'G') {
+            int end = 1;
+            String acc = "";
+            if (end < s.length()) {
+                char a = s.charAt(end);
+                if (a == '#' || a == '\u266f') {
+                    acc = "#";
+                    end++;
+                } else if (a == 'b' || a == '\u266d') {
+                    acc = "b";
+                    end++;
+                }
+            }
+            outEnd[0] = end;
+            return c0 + acc;
+        }
+        return null;
+    }
+
+    private static String formatSingleChordSymbol(String raw, boolean wxStyle) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        if (s.equalsIgnoreCase("N.C.") || s.equalsIgnoreCase("NC")
+                || s.equalsIgnoreCase("NoChords") || s.equalsIgnoreCase("NoChord")) {
+            return s;
+        }
+
+        // Split optional slash bass at the end (e.g. "C min7 / G" -> main="C min7", bass="G")
+        // Do not split "6/9" (digits after '/')
+        String mainPart = s;
+        String bass = "";
+        int slashIdx = s.lastIndexOf('/');
+        if (slashIdx > 0 && slashIdx < s.length() - 1) {
+            String candidateBass = s.substring(slashIdx + 1).trim();
+            int[] bassEnd = new int[1];
+            String parsedBass = parseChordNoteName(candidateBass, bassEnd);
+            if (parsedBass != null && bassEnd[0] == candidateBass.length()) {
+                mainPart = s.substring(0, slashIdx).trim();
+                bass = "/" + parsedBass;
+            }
+        }
+
+        int[] rootEnd = new int[1];
+        String root = parseChordNoteName(mainPart, rootEnd);
+        if (root == null) {
+            return s;
+        }
+        String qualRaw = mainPart.substring(rootEnd[0]).trim();
+        if (qualRaw.isEmpty()) {
+            return root + bass;
+        }
+
+        // Collapse spaces inside quality/extensions
+        String qCompact = qualRaw.replaceAll("\\s+", "");
+        String qLow = qCompact.toLowerCase(Locale.ROOT);
+
+        // Bare major triad ("maj", "M") -> empty quality
+        if (qCompact.equals("M") || qLow.equals("maj")) {
+            return root + bass;
+        }
+
+        // Normalize common extension spellings
+        String body;
+        if (qCompact.equals("\u00f8") || qCompact.equals("\u00f87")) {
+            body = wxStyle ? "min7b5" : "m7b5";
+        } else if (qLow.startsWith("min")) {
+            String ext = normalizeChordExtensions(qCompact.substring(3));
+            body = (wxStyle ? "min" : "m") + ext;
+        } else if (qCompact.startsWith("m") && !qLow.startsWith("maj")) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = (wxStyle ? "min" : "m") + ext;
+        } else if (qCompact.startsWith("-")) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = (wxStyle ? "min" : "m") + ext;
+        } else if (qLow.startsWith("maj")) {
+            String ext = normalizeChordExtensions(qCompact.substring(3));
+            body = "maj" + ext;
+        } else if (qCompact.startsWith("M") && qCompact.length() >= 2 && Character.isDigit(qCompact.charAt(1))) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = "maj" + ext;
+        } else if (qCompact.startsWith("\u0394")) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = "maj" + (ext.isEmpty() ? "7" : ext);
+        } else if (qLow.startsWith("dim")) {
+            String ext = normalizeChordExtensions(qCompact.substring(3));
+            body = "dim" + ext;
+        } else if (qCompact.startsWith("\u00b0")) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = "dim" + ext;
+        } else if (qLow.startsWith("aug")) {
+            String ext = normalizeChordExtensions(qCompact.substring(3));
+            body = "aug" + ext;
+        } else if (qCompact.startsWith("+")) {
+            String ext = normalizeChordExtensions(qCompact.substring(1));
+            body = "aug" + ext;
+        } else {
+            body = normalizeChordExtensions(qCompact);
+        }
+
+        if (body.isEmpty()) {
+            return root + bass;
+        }
+        return wxStyle ? (root + " " + body + bass) : (root + body + bass);
+    }
+
+    private static String normalizeChordExtensions(String ext) {
+        if (ext == null || ext.isEmpty()) {
+            return "";
+        }
+        if (ext.equals("1+5") || ext.equals("1+8") || ext.equals("1+2+5")) {
+            return ext;
+        }
+        String r = ext.replace('\u266f', '#').replace('\u266d', 'b');
+        // Normalize "(maj7)" / "maj7" after minor to "Maj7" when preceded by nothing else, or keep standard casing
+        if (r.equalsIgnoreCase("(maj7)") || r.equalsIgnoreCase("maj7") || r.equals("M7")) {
+            return "Maj7";
+        }
+        // Normalize "-5" -> "b5", "+5" -> "#5" in extensions (e.g. m7-5 -> m7b5)
+        r = r.replace("-5", "b5").replace("-9", "b9").replace("+5", "#5").replace("+9", "#9");
+        return r;
+    }
+
+    private static String formatGeneralmusicWxChord(String chord) {
+        return formatChordForOutput(chord, OutputLyricFormat.GENERALMUSIC_WX);
     }
 
     private static boolean isWordJoinByte(byte b) {
@@ -2993,8 +3209,8 @@ public final class MidiFixer {
      * - Chords FF 01: notazione internazionale pulita con spazio tra nota e tipo (es. "C m7").
      */
     private static byte[] convertMetaLyricsToGeneralmusicWx(byte[] trackBytes) {
-        // Prima normalizza gli accordi (rimuovendo '%' / '[...]')
-        byte[] base = normalizeChordsForFormat(trackBytes, false);
+        // Prima normalizza gli accordi nel formato Generalmusic WX (es. "Cm7" -> "C min7", convertendo anche WORDBOX SysEx)
+        byte[] base = normalizeChordsForFormat(trackBytes, OutputLyricFormat.GENERALMUSIC_WX);
 
         // Pass 1: raccogli i payload FF 05 nell'ordine della traccia per sapere se la sillaba successiva continua la parola
         List<byte[]> lyricPayloads = new ArrayList<byte[]>();
@@ -3186,7 +3402,7 @@ public final class MidiFixer {
         return out.toByteArray();
     }
 
-    private static byte[] normalizeChordsForFormat(byte[] trackBytes, boolean prefixPercent) {
+    private static byte[] normalizeChordsForFormat(byte[] trackBytes, OutputLyricFormat targetFormat) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(trackBytes.length + 32);
         int pos = 0;
         int end = trackBytes.length;
@@ -3221,15 +3437,18 @@ public final class MidiFixer {
                 if (metaType == META_TEXT || metaType == META_LYRIC) {
                     byte[] pay = Arrays.copyOfRange(trackBytes, payloadStart, nextPos);
                     if (isChordEvent(null, metaType, pay, metaType == META_TEXT)) {
-                        String clean = stripChordWrappers(new String(pay, MIDI_TEXT_CHARSET));
-                        if (!clean.isEmpty()) {
-                            String formatted = prefixPercent ? ("%" + clean) : clean;
+                        String formatted = formatChordForOutput(new String(pay, MIDI_TEXT_CHARSET), targetFormat);
+                        if (!formatted.isEmpty()) {
                             byte[] np = formatted.getBytes(MIDI_TEXT_CHARSET);
                             writeVlq(out, delta.value);
-                            out.write(0xFF);
-                            out.write(META_TEXT);
-                            writeVlq(out, np.length);
-                            out.write(np, 0, np.length);
+                            if (targetFormat == OutputLyricFormat.WORDBOX) {
+                                writeWordBoxChordSysEx(out, np);
+                            } else {
+                                out.write(0xFF);
+                                out.write(META_TEXT);
+                                writeVlq(out, np.length);
+                                out.write(np, 0, np.length);
+                            }
                             emittedRunningStatus = 0;
                             pos = nextPos;
                             continue;
@@ -3251,16 +3470,20 @@ public final class MidiFixer {
                 int payloadLen = (int) lenRes.value;
                 int nextPos = payloadStart + payloadLen;
                 if (b == 0xF0 && isWordBoxChordSysEx(trackBytes, payloadStart, payloadLen)) {
-                    String clean = stripChordWrappers(new String(
-                            extractWordBoxTextBytes(trackBytes, payloadStart, payloadLen), MIDI_TEXT_CHARSET));
-                    if (!clean.isEmpty()) {
-                        String formatted = prefixPercent ? ("%" + clean) : clean;
+                    String formatted = formatChordForOutput(new String(
+                            extractWordBoxTextBytes(trackBytes, payloadStart, payloadLen), MIDI_TEXT_CHARSET),
+                            targetFormat);
+                    if (!formatted.isEmpty()) {
                         byte[] np = formatted.getBytes(MIDI_TEXT_CHARSET);
                         writeVlq(out, delta.value);
-                        out.write(0xFF);
-                        out.write(META_TEXT);
-                        writeVlq(out, np.length);
-                        out.write(np, 0, np.length);
+                        if (targetFormat == OutputLyricFormat.WORDBOX) {
+                            writeWordBoxChordSysEx(out, np);
+                        } else {
+                            out.write(0xFF);
+                            out.write(META_TEXT);
+                            writeVlq(out, np.length);
+                            out.write(np, 0, np.length);
+                        }
                         emittedRunningStatus = 0;
                         pos = nextPos;
                         continue;
@@ -3327,6 +3550,18 @@ public final class MidiFixer {
         OutputLyricFormat resolvedOut = resolveOutputFormat(options, resolvedIn);
 
         if (resolvedIn == null) {
+            // Even on chord-only tracks (no lyrics), convert chord strings when an explicit output format is requested
+            if (options != null && options.outputFormat != null && options.outputFormat != OutputLyricFormat.KEEP) {
+                byte[] origSlice = Arrays.copyOfRange(data, start, end);
+                byte[] converted = normalizeChordsForFormat(origSlice, options.outputFormat);
+                if (!Arrays.equals(origSlice, converted)) {
+                    TrackResult cr = new TrackResult();
+                    cr.modified = true;
+                    cr.newTrackBytes = converted;
+                    cr.textFixes = 1;
+                    return cr;
+                }
+            }
             return new TrackResult();
         }
 
@@ -3367,13 +3602,15 @@ public final class MidiFixer {
             if (resolvedOut == OutputLyricFormat.WORDBOX) {
                 afterFix = convertMetaLyricsToWordBox(afterFix, targetMetaType);
             } else if (resolvedOut == OutputLyricFormat.SOFT_KARAOKE) {
-                afterFix = convertMetaLyricsToSoftKaraoke(afterFix);
+                afterFix = normalizeChordsForFormat(convertMetaLyricsToSoftKaraoke(afterFix), OutputLyricFormat.SOFT_KARAOKE);
             } else if (resolvedOut == OutputLyricFormat.SOLTON) {
                 afterFix = convertMetaLyricsToSolton(afterFix);
             } else if (resolvedOut == OutputLyricFormat.TUNE1000) {
-                afterFix = normalizeChordsForFormat(afterFix, true);
+                afterFix = normalizeChordsForFormat(afterFix, OutputLyricFormat.TUNE1000);
             } else if (resolvedOut == OutputLyricFormat.GENERALMUSIC_WX) {
                 afterFix = convertMetaLyricsToGeneralmusicWx(afterFix);
+            } else if (options != null && options.outputFormat != null && options.outputFormat != OutputLyricFormat.KEEP) {
+                afterFix = normalizeChordsForFormat(afterFix, resolvedOut);
             }
             byte[] origSlice = Arrays.copyOfRange(data, start, end);
             if (!Arrays.equals(origSlice, afterFix)) {
@@ -4851,8 +5088,8 @@ public final class MidiFixer {
     }
 
     private static final Pattern ENGLISH_CHORD = Pattern.compile(
-            "^[A-G]([#b\u266f\u266d])?((\\s*(1\\+2\\+5|1\\+5|1\\+8))|(\\s*(maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8))?(\\s*(2|4|5|6|7|9|11|13))?"
-                    + "(\\s*((maj|min|dim|aug|sus|add|m|\\+|-|#5|b5|#9|b9|#11|b13)(2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-]+\\)))*)"
+            "^[A-G]([#b\u266f\u266d])?((\\s*(1\\+2\\+5|1\\+5|1\\+8))|(\\s*(maj|Maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8|\u0394))?(\\s*(2|4|5|6|7|9|11|13))?"
+                    + "(\\s*((maj|Maj|min|dim|aug|sus|add|m|\\+|-|#5|b5|#9|b9|#11|b13|-5|\\+5|-9|\\+9)(2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-a-zA-Z]+\\)))*)"
                     + "(\\s*/\\s*[A-G][#b\u266f\u266d]?)?$");
 
     private static final Pattern ITALIAN_CHORD = Pattern.compile(

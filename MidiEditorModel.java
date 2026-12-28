@@ -875,7 +875,8 @@ public final class MidiEditorModel {
         TEXT_META("Text (FF 01)"),
         LYRIC_META("Lyric (FF 05)"),
         PERCENT_TEXT("% Text (Solton/Tune1000)"),
-        WORDBOX_SYSEX("WORDBOX (F0 00 20 24 00 01)");
+        WORDBOX_SYSEX("WORDBOX (F0 00 20 24 00 01)"),
+        GENERALMUSIC_WX("Generalmusic WX (FF 01)");
 
         public final String label;
 
@@ -955,7 +956,8 @@ public final class MidiEditorModel {
             clean = clean.substring(1, clean.length() - 1).trim();
         }
         if (format == ChordFormat.WORDBOX_SYSEX) {
-            byte[] tb = clean.getBytes(MIDI_CHARSET);
+            String formatted = MidiFixer.formatChordForOutput(clean, MidiFixer.OutputLyricFormat.WORDBOX);
+            byte[] tb = formatted.getBytes(MIDI_CHARSET);
             byte[] pay = new byte[5 + tb.length + 1];
             pay[0] = 0x00;
             pay[1] = 0x20;
@@ -970,8 +972,17 @@ public final class MidiEditorModel {
         } else if (format == ChordFormat.PERCENT_TEXT) {
             ev.status = 0xFF;
             ev.metaType = 0x01;
-            String prefixed = clean.startsWith("%") ? clean : ("%" + clean);
+            String prefixed = MidiFixer.formatChordForOutput(clean, MidiFixer.OutputLyricFormat.TUNE1000);
             ev.payload = prefixed.getBytes(MIDI_CHARSET);
+        } else if (format == ChordFormat.GENERALMUSIC_WX) {
+            ev.status = 0xFF;
+            ev.metaType = 0x01;
+            String formatted = MidiFixer.formatChordForOutput(clean, MidiFixer.OutputLyricFormat.GENERALMUSIC_WX);
+            byte[] rawBytes = formatted.getBytes(MIDI_CHARSET);
+            if (!formatted.isEmpty() && !MidiFixer.isChordEvent(null, 0x01, rawBytes, false)) {
+                rawBytes = ("[" + formatted + "]").getBytes(MIDI_CHARSET);
+            }
+            ev.payload = rawBytes;
         } else if (format == ChordFormat.LYRIC_META) {
             ev.status = 0xFF;
             ev.metaType = 0x05;
@@ -1046,7 +1057,11 @@ public final class MidiEditorModel {
         for (int i = 0; i < chords.size(); i++) {
             MidiEventItem ev = chords.get(i);
             String cur = getChordText(ev);
-            setChordEventData(ev, cur, targetFormat);
+            String converted = cur;
+            if (targetFormat == ChordFormat.TEXT_META || targetFormat == ChordFormat.LYRIC_META) {
+                converted = MidiFixer.formatChordForOutput(cur, MidiFixer.OutputLyricFormat.TEXT);
+            }
+            setChordEventData(ev, converted, targetFormat);
         }
         return chords.size();
     }

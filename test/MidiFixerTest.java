@@ -1855,8 +1855,8 @@ public class MidiFixerTest {
                 "WX output should append '_' between syllables of same word (men_)");
         assertTrue(containsByteSequence(wxOut.outputBytes, "perche'".getBytes(StandardCharsets.ISO_8859_1)),
                 "WX output should convert accented vowels to ASCII + apostrophe");
-        assertTrue(containsByteSequence(wxOut.outputBytes, "C m7".getBytes(StandardCharsets.ISO_8859_1)),
-                "WX output should format chords with space between root and quality (C m7)");
+        assertTrue(containsByteSequence(wxOut.outputBytes, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                "WX output should format chords in GEM WX style (C min7)");
 
         // WX input -> Tune1000 strips '_' and converts '¶' (0xB6) to newline
         MidiFixer.Options fromWx = new MidiFixer.Options();
@@ -1865,6 +1865,48 @@ public class MidiFixerTest {
         MidiFixer.PreviewData wxBack = MidiFixer.buildPreview(wxOut.outputBytes, fromWx);
         assertEquals("strumento perche'", wxBack.afterText,
                 "WX input should strip syllable '_' markers cleanly");
+
+        // Chord string format conversion: GEM WX -> WORDBOX, WORDBOX -> GEM WX, Tune1000/Solton, Italian -> English
+        assertEquals("Cm7", MidiFixer.formatChordForOutput("C min7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C min7' -> WORDBOX 'Cm7'");
+        assertEquals("C min7", MidiFixer.formatChordForOutput("Cm7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX 'Cm7' -> GEM WX 'C min7'");
+        assertEquals("F#m/C#", MidiFixer.formatChordForOutput("F# min / C#", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX slash chord -> WORDBOX 'F#m/C#'");
+        assertEquals("F# min/C#", MidiFixer.formatChordForOutput("F#m/C#", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX slash chord -> GEM WX 'F# min/C#'");
+        assertEquals("%Cm7", MidiFixer.formatChordForOutput("C min7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "GEM WX 'C min7' -> Tune1000 '%Cm7'");
+        assertEquals("G7", MidiFixer.formatChordForOutput("G 7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'G 7' -> WORDBOX 'G7'");
+        assertEquals("G 7", MidiFixer.formatChordForOutput("G7", MidiFixer.OutputLyricFormat.GENERALMUSIC_WX),
+                "WORDBOX 'G7' -> GEM WX 'G 7'");
+        assertEquals("Cmaj7", MidiFixer.formatChordForOutput("C maj7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C maj7' -> WORDBOX 'Cmaj7'");
+        assertEquals("Cm7b5", MidiFixer.formatChordForOutput("C min7-5", MidiFixer.OutputLyricFormat.WORDBOX),
+                "GEM WX 'C min7-5' -> WORDBOX 'Cm7b5'");
+        assertEquals("Cm7", MidiFixer.formatChordForOutput("Do min7", MidiFixer.OutputLyricFormat.WORDBOX),
+                "Italian 'Do min7' -> WORDBOX 'Cm7'");
+
+        // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
+        MidiFixer.Options wxToWb = new MidiFixer.Options();
+        wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;
+        wxToWb.outputFormat = MidiFixer.OutputLyricFormat.WORDBOX;
+        MidiFixer.Result wbFromWx = MidiFixer.fixBytes(wxOut.outputBytes, wxToWb);
+        assertTrue(containsByteSequence(wbFromWx.outputBytes, new byte[]{0x00, 0x20, 0x24, 0x00, 0x01, 'C', 'm', '7', (byte) 0xF7}),
+                "GEM WX -> WORDBOX should emit WORDBOX chord SysEx 'Cm7'");
+        assertTrue(!containsByteSequence(wbFromWx.outputBytes, "C min7".getBytes(StandardCharsets.ISO_8859_1)),
+                "GEM WX -> WORDBOX should not leave 'C min7' unconverted");
+
+        // MidiEditorModel convertAllChordsFormat converts 'C min7' -> 'Cm7' (WORDBOX) and back -> 'C min7' (GEM WX)
+        MidiEditorModel wxChordModel = MidiEditorModel.parse(wxOut.outputBytes);
+        wxChordModel.convertAllChordsFormat(MidiEditorModel.ChordFormat.WORDBOX_SYSEX);
+        assertEquals("Cm7", MidiEditorModel.getChordText(wxChordModel.getChordEvents().get(0)),
+                "ChordEditor convertAllChordsFormat to WORDBOX converts 'C min7' -> 'Cm7'");
+        wxChordModel.convertAllChordsFormat(MidiEditorModel.ChordFormat.GENERALMUSIC_WX);
+        assertEquals("C min7", MidiEditorModel.getChordText(wxChordModel.getChordEvents().get(0)),
+                "ChordEditor convertAllChordsFormat to GENERALMUSIC_WX converts 'Cm7' -> 'C min7'");
+
         passed++;
     }
 
