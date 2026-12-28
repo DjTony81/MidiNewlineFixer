@@ -1959,6 +1959,18 @@ public class MidiFixerTest {
         assertEquals("%C Gm/C#", MidiFixer.formatChordForOutput("C G min / C#", MidiFixer.OutputLyricFormat.TUNE1000),
                 "Multi-chord phrase 'C G min / C#' must bind slash bass as '%C Gm/C#'");
 
+        // Slash separator before a multi-token chord 'C G / A min7' must not steal 'A' as bass note
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C G / A min7".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Chord phrase 'C G / A min7' must remain recognized as a chord event");
+        assertEquals("%C G / Am7", MidiFixer.formatChordForOutput("C G / A min7", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Slash separator in 'C G / A min7' must keep 'Am7' intact");
+
+        // 6/9 chords must be recognized and exported with '%' marker on Tune1000
+        assertTrue(MidiFixer.isChordEvent(null, 0x01, "C6/9".getBytes(StandardCharsets.ISO_8859_1), true),
+                "Chord 'C6/9' must be recognized as a chord event");
+        assertEquals("%C6/9", MidiFixer.formatChordForOutput("C6/9", MidiFixer.OutputLyricFormat.TUNE1000),
+                "Chord 'C6/9' -> Tune1000 '%C6/9'");
+
         // End-to-end SMF conversion: GEM WX -> WORDBOX converts chord SysEx string 'C min7' -> 'Cm7'
         MidiFixer.Options wxToWb = new MidiFixer.Options();
         wxToWb.inputSource = MidiFixer.InputLyricSource.GENERALMUSIC_WX;

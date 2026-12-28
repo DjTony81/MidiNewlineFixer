@@ -2904,11 +2904,16 @@ public final class MidiFixer {
                 continue;
             }
             if (tok.equals("/") && !grouped.isEmpty() && i + 1 < rawTokens.length) {
-                String mergedSlash = grouped.get(grouped.size() - 1) + " / " + rawTokens[i + 1];
-                if (isSingleChordToken(mergedSlash)) {
-                    grouped.set(grouped.size() - 1, mergedSlash);
-                    i++;
-                    continue;
+                boolean nextStartsMultiTokenChord = (i + 2 < rawTokens.length)
+                        && !isSingleChordToken(rawTokens[i + 2])
+                        && isSingleChordToken(rawTokens[i + 1] + " " + rawTokens[i + 2]);
+                if (!nextStartsMultiTokenChord) {
+                    String mergedSlash = grouped.get(grouped.size() - 1) + " / " + rawTokens[i + 1];
+                    if (isSingleChordToken(mergedSlash)) {
+                        grouped.set(grouped.size() - 1, mergedSlash);
+                        i++;
+                        continue;
+                    }
                 }
             }
             if (!grouped.isEmpty()) {
@@ -5153,13 +5158,13 @@ public final class MidiFixer {
     }
 
     private static final Pattern ENGLISH_CHORD = Pattern.compile(
-            "^[A-G]([#b\u266f\u266d])?((\\s*(1\\+2\\+5|1\\+5|1\\+8))|(\\s*(maj|Maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8|\u0394))?(\\s*(2|4|5|6|7|9|11|13))?"
-                    + "(\\s*((maj|Maj|min|dim|aug|sus|add|m|\\+|-|#5|b5|#9|b9|#11|b13|-5|\\+5|-9|\\+9)(2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-a-zA-Z]+\\)))*)"
+            "^[A-G]([#b\u266f\u266d])?((\\s*(1\\+2\\+5|1\\+5|1\\+8))|(\\s*(maj|Maj|min|dim|aug|sus|add|m|M|\\+|-|\u00b0|\u00f8|\u0394))?(\\s*(6/9|2|4|5|6|7|9|11|13))?"
+                    + "(\\s*((maj|Maj|min|dim|aug|sus|add|m|\\+|-|#5|b5|#9|b9|#11|b13|-5|\\+5|-9|\\+9)(6/9|2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-a-zA-Z]+\\)))*)"
                     + "(\\s*/\\s*[A-G][#b\u266f\u266d]?)?$");
 
     private static final Pattern ITALIAN_CHORD = Pattern.compile(
             "^(?i)(do|re|mi|fa|sol|la|si)([#b\u266f\u266d])?(\\s*(maj|min|dim|aug|sus|add|m|\\+|-|\u00b0))?"
-                    + "(\\s*(2|4|5|6|7|9|11|13))?(\\s*((sus|add|dim|aug|#5|b5|#9|b9)(2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-]+\\)))?"
+                    + "(\\s*(6/9|2|4|5|6|7|9|11|13))?(\\s*((sus|add|dim|aug|#5|b5|#9|b9)(6/9|2|4|5|6|7|9|11|13)?|\\([#b\\d+\\-]+\\)))?"
                     + "(\\s*/\\s*(do|re|mi|fa|sol|la|si)[#b\u266f\u266d]?)?$");
 
     private static Charset resolveMidiCharset() {
