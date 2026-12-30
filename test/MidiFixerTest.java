@@ -62,6 +62,7 @@ public class MidiFixerTest {
         testSplitAndMergeSyllablesEdits();
         testGenericMidiEditorModel();
         testChordEditorGridAndBarSheetImportExport();
+        testImportUnderscoreSyllablesAndBracketChords();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2961,6 +2962,118 @@ public class MidiFixerTest {
 
         passed++;
         System.out.println("PASS: testChordEditorGridAndBarSheetImportExport");
+    }
+
+    private static void testImportUnderscoreSyllablesAndBracketChords() throws Exception {
+        // 1. Standard '_' syllabification with [Chord] before syllables and at '_' boundaries
+        String txt = "[C]Nel blu di_pin_to di [Am]blu\n[F]fe_li_ce [G7]di sta_re las_[C]su";
+        SyllableNoteEditorDialog.ImportedLyricsAndChords parsed =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords(txt);
+        assertEquals(15, parsed.syllables.size(), "underscore-syllabified text produces 15 syllables");
+        assertEquals("Nel ", parsed.syllables.get(0), "syl 0");
+        assertEquals("blu ", parsed.syllables.get(1), "syl 1");
+        assertEquals("di", parsed.syllables.get(2), "syl 2 has no trailing space before '_'");
+        assertEquals("pin", parsed.syllables.get(3), "syl 3 has no trailing space before '_'");
+        assertEquals("to ", parsed.syllables.get(4), "syl 4 keeps space after word");
+        assertEquals("blu", parsed.syllables.get(6), "syl 6 end of line has no trailing space");
+        assertEquals("\nfe", parsed.syllables.get(7), "syl 7 starts new line with \\n");
+        assertEquals("las", parsed.syllables.get(13), "syl 13 before '_'");
+        assertEquals("su", parsed.syllables.get(14), "syl 14 after '_'");
+
+        assertEquals(5, parsed.chords.size(), "5 bracket chords extracted");
+        assertEquals("C", parsed.chords.get(0).chord, "chord 0 is C");
+        assertEquals(0, parsed.chords.get(0).syllableIndex, "C anchored to syl 0");
+        assertEquals("Am", parsed.chords.get(1).chord, "chord 1 is Am");
+        assertEquals(6, parsed.chords.get(1).syllableIndex, "Am anchored to 'blu' (syl 6)");
+        assertEquals("F", parsed.chords.get(2).chord, "chord 2 is F");
+        assertEquals(7, parsed.chords.get(2).syllableIndex, "F anchored to '\\nfe' (syl 7)");
+        assertEquals("G7", parsed.chords.get(3).chord, "chord 3 is G7");
+        assertEquals(10, parsed.chords.get(3).syllableIndex, "G7 anchored to 'di ' (syl 10)");
+        assertEquals("C", parsed.chords.get(4).chord, "chord 4 is C");
+        assertEquals(14, parsed.chords.get(4).syllableIndex, "C anchored to 'su' (syl 14)");
+
+        // 2. Chord right before '_' (las[C]_su) also anchors to 'su'
+        SyllableNoteEditorDialog.ImportedLyricsAndChords beforeUnd =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords("las[C/G]_su");
+        assertEquals(2, beforeUnd.syllables.size(), "las[C/G]_su splits into 2 syllables");
+        assertEquals("las", beforeUnd.syllables.get(0), "first syllable las");
+        assertEquals("su", beforeUnd.syllables.get(1), "second syllable su");
+        assertEquals(1, beforeUnd.chords.size(), "1 slash chord extracted");
+        assertEquals("C/G", beforeUnd.chords.get(0).chord, "slash chord preserved");
+        assertEquals(1, beforeUnd.chords.get(0).syllableIndex, "C/G anchored to 'su'");
+
+        // 3. Intro chord line, mid-syllable chord, trailing end-of-line chord, NoChords, and non-chord bracket
+        String complex = "[C] [Am]\n[NoChords]a[G7]mo_re [F]\n[Ritornello]\n[Dm7]can_ta";
+        SyllableNoteEditorDialog.ImportedLyricsAndChords cp =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords(complex);
+        // Syllables: "amo", "re", "\n[Ritornello]", "\ncan", "ta"
+        assertEquals(5, cp.syllables.size(), "non-chord [Ritornello] stays text, 5 syllables total");
+        assertEquals(6, cp.chords.size(), "6 valid chords (2 intro + NoChords + G7 + F + Dm7)");
+        assertEquals(-1, cp.chords.get(0).syllableIndex, "intro chord C has syllableIndex -1");
+        assertEquals(-1, cp.chords.get(1).syllableIndex, "intro chord Am has syllableIndex -1");
+        assertEquals("NoChords", cp.chords.get(2).chord, "NoChords recognized");
+        assertEquals(0, cp.chords.get(2).syllableIndex, "NoChords at syl 0");
+        assertEquals("G7", cp.chords.get(3).chord, "mid-syllable G7 extracted");
+        assertEquals(0, cp.chords.get(3).syllableIndex, "mid-syllable G7 anchored to syl 0");
+        assertTrue(cp.chords.get(3).positionOffset > 0.0 && cp.chords.get(3).positionOffset < 1.0,
+                "mid-syllable G7 has fractional offset");
+        assertEquals("F", cp.chords.get(4).chord, "trailing F extracted");
+        assertEquals(1, cp.chords.get(4).syllableIndex, "trailing F after syl 1");
+        assertEquals("Dm7", cp.chords.get(5).chord, "Dm7 extracted");
+        assertEquals(3, cp.chords.get(5).syllableIndex, "Dm7 anchored to '\\ncan' (syl 3)");
+
+        // 4. Resolve chord ticks snapped to melody note onsets & round-trip into MIDI
+        List<Long> noteTicks = new ArrayList<Long>();
+        noteTicks.add(Long.valueOf(960L));   // amo
+        noteTicks.add(Long.valueOf(1440L));  // re
+        noteTicks.add(Long.valueOf(1920L));  // [Ritornello]
+        noteTicks.add(Long.valueOf(2400L));  // can
+        noteTicks.add(Long.valueOf(2880L));  // ta
+        List<SyllableNoteEditorDialog.ChordAtTick> resolved =
+                SyllableNoteEditorDialog.resolveImportedChordTicks(cp.chords, noteTicks, 480);
+        assertEquals(6, resolved.size(), "6 resolved chords");
+        assertEquals(0L, resolved.get(0).tick, "intro C at tick 0");
+        assertEquals(480L, resolved.get(1).tick, "intro Am halfway to first note (480)");
+        assertEquals(960L, resolved.get(2).tick, "NoChords at first note tick 960");
+        assertEquals(1120L, resolved.get(3).tick, "mid-syllable G7 at 960 + 1/3 * 480 = 1120");
+        assertEquals(1680L, resolved.get(4).tick, "trailing F halfway between 1440 and 1920 = 1680");
+        assertEquals(2400L, resolved.get(5).tick, "Dm7 at note tick 2400");
+
+        // End-to-end MIDI write with both lyrics and chords
+        byte[] emptySmf = buildSmf(buildTrack(endOfTrack(0)));
+        MidiEditorModel baseModel = MidiEditorModel.parse(emptySmf);
+        baseModel.addNoteWithDuration(0, 960L, 0, 60, 100, 480L);
+        baseModel.addNoteWithDuration(0, 1440L, 0, 62, 100, 480L);
+        baseModel.addNoteWithDuration(0, 1920L, 0, 64, 100, 480L);
+        baseModel.addNoteWithDuration(0, 2400L, 0, 65, 100, 480L);
+        baseModel.addNoteWithDuration(0, 2880L, 0, 67, 100, 480L);
+        byte[] smf = baseModel.toFileBytes();
+        List<MidiFixer.SyllableSpec> specs = new ArrayList<MidiFixer.SyllableSpec>();
+        for (int i = 0; i < cp.syllables.size(); i++) {
+            specs.add(new MidiFixer.SyllableSpec(0, noteTicks.get(i).longValue(),
+                    MidiFixer.META_LYRIC, MidiFixer.encodeEditedText(cp.syllables.get(i))));
+        }
+        byte[] withLyrics = MidiFixer.replaceSyllables(smf, Collections.<Long>emptySet(), 0, specs);
+        byte[] withLyricsAndChords = SyllableNoteEditorDialog.applyImportedChordsToMidi(
+                withLyrics, resolved, null, 0, true);
+        MidiEditorModel parsedModel = MidiEditorModel.parse(withLyricsAndChords);
+        List<MidiEditorModel.MidiEventItem> midiChords = parsedModel.getChordEvents();
+        assertEquals(6, midiChords.size(), "all 6 imported chords stored in MIDI");
+        assertEquals("C", MidiEditorModel.getChordText(midiChords.get(0)), "MIDI chord 0");
+        assertEquals(0L, midiChords.get(0).tick, "MIDI chord 0 tick");
+        assertEquals("NoChords", MidiEditorModel.getChordText(midiChords.get(2)), "MIDI chord 2");
+        assertEquals(960L, midiChords.get(2).tick, "MIDI chord 2 tick");
+        assertEquals("Dm7", MidiEditorModel.getChordText(midiChords.get(5)), "MIDI chord 5");
+        assertEquals(2400L, midiChords.get(5).tick, "MIDI chord 5 tick");
+
+        MidiFixer.PreviewData prev = MidiFixer.buildPreview(withLyricsAndChords, new MidiFixer.Options());
+        String noChords = MidiFixer.renderPreviewEvents(prev.beforeEvents, false, false);
+        String withChords = MidiFixer.renderPreviewEvents(prev.beforeEvents, false, true);
+        assertTrue(noChords.contains("amore"), "lyrics present without chords");
+        assertTrue(withChords.contains("Dm7"), "chords visible when showChords enabled");
+
+        passed++;
+        System.out.println("PASS: testImportUnderscoreSyllablesAndBracketChords");
     }
 
     private static void deleteTree(Path dir) {
