@@ -160,6 +160,8 @@ public class SyllableNoteEditorDialog extends JDialog {
     private int defaultLyricMetaType = MidiFixer.META_LYRIC;
     private boolean lyricsReplaced = false;
     private boolean wordBoxBoundariesEdited = false;
+    private final List<ImportedChordAnchor> pendingImportedChords = new ArrayList<ImportedChordAnchor>();
+    private boolean replaceExistingChordsOnApply = true;
     private File lastTextDir;
 
     private final JComboBox<ChannelItem> channelCombo = new JComboBox<ChannelItem>();
@@ -270,7 +272,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         top.add(autoAdvanceCheck);
 
         JButton importTextBtn = new JButton("Importa testo...");
-        importTextBtn.setToolTipText("Importa un file .txt (testo semplice o sillabe separate da '|') mappandolo sulle posizioni o sulle note del canale selezionato");
+        importTextBtn.setToolTipText("Importa un file .txt (testo semplice o sillabe separate da '|', con accordi opzionali tra '[...]') agganciando testo e accordi alle note del canale selezionato");
         importTextBtn.addActionListener(e -> importText());
         JButton exportTextBtn = new JButton("Esporta testo...");
         exportTextBtn.setToolTipText("Esporta le sillabe attuali in un file .txt (testo semplice o con separatore '|')");
@@ -636,6 +638,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         dirty = true;
         tableModel.fireTableRowsUpdated(idx, idx);
         pianoRoll.repaint();
+        rulerHeader.repaint();
         if (allowAutoAdvance && autoAdvanceCheck.isSelected() && idx + 1 < syllables.size()) {
             int next = idx + 1;
             while (next < syllables.size() && syllables.get(next).freeText) {
@@ -723,6 +726,7 @@ public class SyllableNoteEditorDialog extends JDialog {
             tableModel.fireTableDataChanged();
             syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
             pianoRoll.repaint();
+            rulerHeader.repaint();
             updateStatus();
         }
     }
@@ -767,6 +771,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 syllableTable.setRowSelectionInterval(selectedSyllableIdx, selectedSyllableIdx);
             }
             pianoRoll.repaint();
+            rulerHeader.repaint();
         }
         statusLabel.setText("Auto-aggancio completato: " + snapped + " sillabe allineate alle note del canale.");
     }
@@ -922,6 +927,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         int idx = selectedSyllableIdx;
         SyllableRow removed = syllables.remove(idx);
+        SyllableRow replacement = syllables.isEmpty() ? null
+                : syllables.get(Math.min(idx, syllables.size() - 1));
+        reanchorChordsOnRowRemoved(removed, replacement);
         if (!lyricsReplaced && removed.eventIndex >= 0) {
             long key = (((long) removed.trackIndex) << 32) | (removed.eventIndex & 0xFFFFFFFFL);
             boolean hasSibling = false;
@@ -1021,6 +1029,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         SyllableRow prev = syllables.get(index - 1);
         SyllableRow curr = syllables.remove(index);
+        reanchorChordsOnRowRemoved(curr, prev);
         String prevBefore = prev.displayText;
         String currText = curr.displayText;
         prev.displayText = prevBefore + currText;
@@ -1067,6 +1076,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         lyricsReplaced = false;
         wordBoxBoundariesEdited = false;
+        pendingImportedChords.clear();
+        replaceExistingChordsOnApply = true;
         deletedEventKeys.clear();
         partiallyDeletedKeys.clear();
         dirty = false;
@@ -1200,8 +1211,10 @@ public class SyllableNoteEditorDialog extends JDialog {
             return;
         }
 
-        List<String> tokens = parseImportedLyrics(rawText);
-        if (tokens.isEmpty()) {
+        ImportedLyricsAndChords parsed = parseImportedLyricsAndChords(rawText);
+        List<String> tokens = parsed.syllables;
+        List<ImportedChord> parsedChords = parsed.chords;
+        if (tokens.isEmpty() && parsedChords.isEmpty()) {
             JOptionPane.showMessageDialog(this, "Il file di testo selezionato e' vuoto.",
                     "Importa testo", JOptionPane.WARNING_MESSAGE);
             return;
@@ -1220,12 +1233,13 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
 
         boolean mapToNotes = syllables.isEmpty();
-        if (!syllables.isEmpty() && tokens.size() != syllables.size() && !activeNotes.isEmpty()) {
+        if (!tokens.isEmpty() && !syllables.isEmpty() && tokens.size() != syllables.size() && !activeNotes.isEmpty()) {
             Object[] opts = new Object[]{"Aggancia alle note del canale", "Mantieni tick esistenti", "Annulla"};
+            String chordInfo = parsedChords.isEmpty() ? "" : (" e " + parsedChords.size() + " accordi tra [...]");
             int choice = JOptionPane.showOptionDialog(
                     this,
-                    "Il file importato contiene " + tokens.size() + " sillabe (nel MIDI ce ne sono "
-                            + syllables.size() + ").\nCome vuoi posizionarle?",
+                    "Il file importato contiene " + tokens.size() + " sillabe" + chordInfo
+                            + " (nel MIDI ci sono " + syllables.size() + " sillabe).\nCome vuoi posizionarle?",
                     "Importa testo",
                     JOptionPane.YES_NO_CANCEL_OPTION,
                     JOptionPane.QUESTION_MESSAGE,
@@ -1238,33 +1252,100 @@ public class SyllableNoteEditorDialog extends JDialog {
             mapToNotes = (choice == 0);
         }
 
-        List<Long> targetTicks = computeImportedTicks(tokens.size(), mapToNotes);
-        List<Integer> prevTracks = new ArrayList<Integer>(syllables.size());
-        if (!mapToNotes) {
-            for (int i = 0; i < syllables.size(); i++) {
-                prevTracks.add(Integer.valueOf(syllables.get(i).trackIndex));
+        boolean importChords = !parsedChords.isEmpty();
+        boolean replaceChords = true;
+        if (importChords) {
+            int existingChordsCount = countExistingChordsInMidi(baseMidiBytes);
+            if (existingChordsCount > 0) {
+                Object[] cOpts = new Object[]{"Sostituisci accordi", "Aggiungi agli esistenti", "Solo testo (ignora accordi)"};
+                int cChoice = JOptionPane.showOptionDialog(
+                        this,
+                        "Il file importato contiene " + parsedChords.size() + " accordi tra [...], ma il MIDI ha gia' "
+                                + existingChordsCount + " accordi.\nCome vuoi procedere con gli accordi?",
+                        "Importa accordi",
+                        JOptionPane.YES_NO_CANCEL_OPTION,
+                        JOptionPane.QUESTION_MESSAGE,
+                        null,
+                        cOpts,
+                        cOpts[0]);
+                if (cChoice == JOptionPane.CLOSED_OPTION) {
+                    return;
+                }
+                if (cChoice == 2) {
+                    importChords = false;
+                } else {
+                    replaceChords = (cChoice == 0);
+                }
             }
         }
-        syllables.clear();
-        for (int i = 0; i < tokens.size(); i++) {
-            int trk = (!mapToNotes && i < prevTracks.size())
-                    ? prevTracks.get(i).intValue() : defaultLyricTrackIndex;
-            syllables.add(new SyllableRow(trk, targetTicks.get(i).longValue(), tokens.get(i)));
+
+        List<Long> targetTicks = computeImportedTicks(tokens.size(), mapToNotes);
+        if (!tokens.isEmpty()) {
+            List<Integer> prevTracks = new ArrayList<Integer>(syllables.size());
+            if (!mapToNotes) {
+                for (int i = 0; i < syllables.size(); i++) {
+                    prevTracks.add(Integer.valueOf(syllables.get(i).trackIndex));
+                }
+            }
+            syllables.clear();
+            for (int i = 0; i < tokens.size(); i++) {
+                int trk = (!mapToNotes && i < prevTracks.size())
+                        ? prevTracks.get(i).intValue() : defaultLyricTrackIndex;
+                syllables.add(new SyllableRow(trk, targetTicks.get(i).longValue(), tokens.get(i)));
+            }
+            lyricsReplaced = true;
+            deletedEventKeys.clear();
+            partiallyDeletedKeys.clear();
         }
-        lyricsReplaced = true;
-        deletedEventKeys.clear();
-        partiallyDeletedKeys.clear();
+
+        pendingImportedChords.clear();
+        replaceExistingChordsOnApply = replaceChords;
+        if (importChords) {
+            int totalIntro = 0;
+            for (int i = 0; i < parsedChords.size(); i++) {
+                if (parsedChords.get(i).syllableIndex < 0) {
+                    totalIntro++;
+                }
+            }
+            List<ChordAtTick> resolvedInitial = resolveImportedChordTicks(
+                    parsedChords, targetTicks, Math.max(1, timingInfo.ppqn));
+            int introSeen = 0;
+            boolean chordOnlyImport = tokens.isEmpty();
+            for (int i = 0; i < parsedChords.size(); i++) {
+                ImportedChord ic = parsedChords.get(i);
+                long fallback = (i < resolvedInitial.size()) ? resolvedInitial.get(i).tick : 0L;
+                if (chordOnlyImport) {
+                    pendingImportedChords.add(new ImportedChordAnchor(
+                            ic.chord, null, null, 0.0, -1, 0, fallback));
+                } else if (ic.syllableIndex < 0) {
+                    pendingImportedChords.add(new ImportedChordAnchor(
+                            ic.chord, null, null, 0.0, introSeen, totalIntro, fallback));
+                    introSeen++;
+                } else {
+                    SyllableRow anchor = (ic.syllableIndex < syllables.size())
+                            ? syllables.get(ic.syllableIndex) : null;
+                    SyllableRow next = (ic.syllableIndex + 1 < syllables.size())
+                            ? syllables.get(ic.syllableIndex + 1) : null;
+                    pendingImportedChords.add(new ImportedChordAnchor(
+                            ic.chord, anchor, next, ic.positionOffset, -1, 0, fallback));
+                }
+            }
+        }
+
         dirty = true;
         if (tableScroll != null) {
             tableScroll.setBorder(BorderFactory.createTitledBorder("Sillabe (" + syllables.size() + ")"));
         }
         tableModel.fireTableDataChanged();
-        selectSyllable(0, true);
+        if (!syllables.isEmpty()) {
+            selectSyllable(0, true);
+        }
         pianoRoll.revalidate();
         pianoRoll.repaint();
         rulerHeader.revalidate();
         rulerHeader.repaint();
-        statusLabel.setText("Importate " + tokens.size() + " sillabe da " + inFile.getName()
+        String chordSummary = importChords ? (" e " + pendingImportedChords.size() + " accordi") : "";
+        statusLabel.setText("Importate " + tokens.size() + " sillabe" + chordSummary + " da " + inFile.getName()
                 + " (clicca 'Applica' per applicare in memoria).");
     }
 
@@ -1344,7 +1425,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 sb.append(norm);
                 continue;
             }
-            String safe = norm.replace("\\", "\\\\").replace("|", "\\|");
+            String safe = norm.replace("\\", "\\\\").replace("|", "\\|").replace("[", "\\[");
             if (safe.startsWith("\n")) {
                 sb.append(safe);
                 atLineStart = safe.endsWith("\n");
@@ -1378,20 +1459,20 @@ public class SyllableNoteEditorDialog extends JDialog {
         return false;
     }
 
-    private static List<String> splitUnescapedPipes(String line) {
+    private static List<String> splitRawPipeParts(String line) {
         List<String> parts = new ArrayList<String>();
         StringBuilder cur = new StringBuilder();
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
             if (c == '\\' && i + 1 < line.length()) {
                 char next = line.charAt(i + 1);
-                if (next == '|' || next == '\\') {
-                    cur.append(next);
+                if (next == '|' || next == '\\' || next == '[') {
+                    cur.append(c).append(next);
                     i++;
-                } else {
-                    cur.append(c);
+                    continue;
                 }
-            } else if (c == '|') {
+            }
+            if (c == '|') {
                 if (cur.length() > 0) {
                     parts.add(cur.toString());
                     cur.setLength(0);
@@ -1406,57 +1487,615 @@ public class SyllableNoteEditorDialog extends JDialog {
         return parts;
     }
 
-    public static List<String> parseImportedLyrics(String rawText) {
+    public static final class ImportedChord {
+        public final String chord;
+        public final int syllableIndex;
+        public final double positionOffset;
+
+        public ImportedChord(String chord, int syllableIndex, double positionOffset) {
+            this.chord = chord;
+            this.syllableIndex = syllableIndex;
+            this.positionOffset = positionOffset;
+        }
+    }
+
+    public static final class ImportedLyricsAndChords {
+        public final List<String> syllables;
+        public final List<ImportedChord> chords;
+
+        public ImportedLyricsAndChords(List<String> syllables, List<ImportedChord> chords) {
+            this.syllables = syllables;
+            this.chords = chords;
+        }
+    }
+
+    public static final class ChordAtTick {
+        public final String chord;
+        public final long tick;
+
+        public ChordAtTick(String chord, long tick) {
+            this.chord = chord;
+            this.tick = tick;
+        }
+    }
+
+    private static final class ImportedChordAnchor {
+        final String chord;
+        SyllableRow anchorRow;
+        SyllableRow nextRow;
+        final double offset;
+        final int introIndex;
+        final int introCount;
+        long fallbackTick;
+
+        ImportedChordAnchor(String chord, SyllableRow anchorRow, SyllableRow nextRow,
+                            double offset, int introIndex, int introCount, long fallbackTick) {
+            this.chord = chord;
+            this.anchorRow = anchorRow;
+            this.nextRow = nextRow;
+            this.offset = offset;
+            this.introIndex = introIndex;
+            this.introCount = introCount;
+            this.fallbackTick = fallbackTick;
+        }
+    }
+
+    private void reanchorChordsOnRowRemoved(SyllableRow removed, SyllableRow replacement) {
+        if (pendingImportedChords.isEmpty() || removed == null) {
+            return;
+        }
+        for (int i = 0; i < pendingImportedChords.size(); i++) {
+            ImportedChordAnchor a = pendingImportedChords.get(i);
+            if (a.anchorRow == removed) {
+                a.fallbackTick = removed.tick;
+                a.anchorRow = replacement;
+            }
+            if (a.nextRow == removed) {
+                a.nextRow = (replacement != null && replacement != a.anchorRow) ? replacement : null;
+            }
+        }
+    }
+
+    private static final class PendingChordPos {
+        final String chord;
+        final int charOffset;
+
+        PendingChordPos(String chord, int charOffset) {
+            this.chord = chord;
+            this.charOffset = charOffset;
+        }
+    }
+
+    static boolean isBracketChord(String inner) {
+        if (inner == null) {
+            return false;
+        }
+        String trimmed = inner.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (MidiEditorModel.isNoChordSymbol(trimmed)) {
+            return true;
+        }
+        byte[] bytes = ("[" + trimmed + "]").getBytes(StandardCharsets.ISO_8859_1);
+        return MidiFixer.isChordEvent(null, MidiFixer.META_TEXT, bytes, false);
+    }
+
+    private static int findMatchingChordBracket(String line, int openIdx) {
+        if (openIdx < 0 || openIdx >= line.length() || line.charAt(openIdx) != '[') {
+            return -1;
+        }
+        int closeIdx = line.indexOf(']', openIdx + 1);
+        if (closeIdx <= openIdx + 1) {
+            return -1;
+        }
+        String inner = line.substring(openIdx + 1, closeIdx);
+        return isBracketChord(inner) ? closeIdx : -1;
+    }
+
+    private static boolean hasMoreLyricTextOnLine(String line, int fromIdx) {
+        int len = line.length();
+        int p = fromIdx;
+        while (p < len) {
+            char c = line.charAt(p);
+            if (Character.isWhitespace(c)) {
+                p++;
+                continue;
+            }
+            if (c == '[') {
+                int close = findMatchingChordBracket(line, p);
+                if (close > p) {
+                    p = close + 1;
+                    continue;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static void flushGapChords(List<ImportedChord> out, List<String> gapChords,
+                                       int prevSyllableIdx, boolean hasNextSyllable) {
+        if (gapChords.isEmpty()) {
+            return;
+        }
+        int n = gapChords.size();
+        if (prevSyllableIdx < 0) {
+            for (int i = 0; i < n; i++) {
+                out.add(new ImportedChord(gapChords.get(i), -1, 0.0));
+            }
+        } else if (hasNextSyllable) {
+            double floor = 0.0;
+            for (int i = out.size() - 1; i >= 0; i--) {
+                ImportedChord prev = out.get(i);
+                if (prev.syllableIndex == prevSyllableIdx && prev.positionOffset > floor && prev.positionOffset < 1.0) {
+                    floor = prev.positionOffset;
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                double frac = floor + (1.0 - floor) * ((double) (i + 1) / (double) (n + 1));
+                out.add(new ImportedChord(gapChords.get(i), prevSyllableIdx, frac));
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                out.add(new ImportedChord(gapChords.get(i), prevSyllableIdx, (double) (i + 1)));
+            }
+        }
+        gapChords.clear();
+    }
+
+    private static void attachLeadingChords(List<ImportedChord> out, List<String> leadingChords, int targetSylIdx) {
+        if (leadingChords.isEmpty()) {
+            return;
+        }
+        int n = leadingChords.size();
+        if (n > 1) {
+            List<String> earlier = new ArrayList<String>(leadingChords.subList(0, n - 1));
+            flushGapChords(out, earlier, targetSylIdx - 1, true);
+        }
+        out.add(new ImportedChord(leadingChords.get(n - 1), targetSylIdx, 0.0));
+        leadingChords.clear();
+    }
+
+    public static ImportedLyricsAndChords parseImportedLyricsAndChords(String rawText) {
         List<String> tokens = new ArrayList<String>();
+        List<ImportedChord> chords = new ArrayList<ImportedChord>();
         if (rawText == null || rawText.isEmpty()) {
-            return tokens;
+            return new ImportedLyricsAndChords(tokens, chords);
         }
         String norm = rawText.replace("\r\n", "\n").replace('\r', '\n');
         boolean usePipe = hasUnescapedPipe(norm);
         String[] lines = norm.split("\n", -1);
         boolean firstLine = true;
+        List<String> pendingGapChords = new ArrayList<String>();
+        int gapPrevSyllableIdx = -1;
+
         for (int li = 0; li < lines.length; li++) {
             String line = lines[li];
             if (line.trim().isEmpty()) {
                 continue;
             }
-            List<String> lineTokens = new ArrayList<String>();
             if (usePipe) {
-                lineTokens.addAll(splitUnescapedPipes(line));
-            } else {
-                int len = line.length();
-                int p = 0;
+                List<String> rawParts = splitRawPipeParts(line);
+                List<String> lineTokens = new ArrayList<String>();
+                List<List<String>> partLeading = new ArrayList<List<String>>();
+                List<List<PendingChordPos>> partMid = new ArrayList<List<PendingChordPos>>();
+                List<String> carryToNextPart = new ArrayList<String>();
+
+                for (int pi = 0; pi < rawParts.size(); pi++) {
+                    String part = rawParts.get(pi);
+                    StringBuilder clean = new StringBuilder();
+                    List<String> lead = new ArrayList<String>(carryToNextPart);
+                    carryToNextPart.clear();
+                    List<PendingChordPos> mid = new ArrayList<PendingChordPos>();
+                    boolean seenNonWs = false;
+                    boolean justReadChordInPart = false;
+                    for (int k = 0; k < part.length(); k++) {
+                        char chAt = part.charAt(k);
+                        if (chAt == '\\' && k + 1 < part.length()) {
+                            char next = part.charAt(k + 1);
+                            if (next == '|' || next == '\\' || next == '[') {
+                                seenNonWs = true;
+                                justReadChordInPart = false;
+                                clean.append(next);
+                                k++;
+                                continue;
+                            }
+                        }
+                        if (chAt == '[') {
+                            int close = findMatchingChordBracket(part, k);
+                            if (close > k) {
+                                String ch = part.substring(k + 1, close).trim();
+                                if (!seenNonWs) {
+                                    lead.add(ch);
+                                    // Drop whitespace that only separated chord markers before the syllable
+                                    clean.setLength(0);
+                                    justReadChordInPart = true;
+                                } else if (!hasMoreLyricTextOnLine(part, close + 1)) {
+                                    // Chord at the very end of this pipe part (e.g. "las[C]|su" or "blu [G7]")
+                                    carryToNextPart.add(ch);
+                                } else {
+                                    mid.add(new PendingChordPos(ch, clean.length()));
+                                }
+                                k = close;
+                                continue;
+                            }
+                        }
+                        if (!Character.isWhitespace(chAt)) {
+                            seenNonWs = true;
+                            justReadChordInPart = false;
+                        } else if (!seenNonWs && justReadChordInPart) {
+                            // Ignore space immediately after a leading [Chord] within this part
+                            continue;
+                        }
+                        clean.append(chAt);
+                    }
+                    String tokenText = clean.toString();
+                    if (!seenNonWs && !lead.isEmpty()) {
+                        // Pipe part contained only chords (e.g. "[C] [Am]" or "[C]|Nel")
+                        carryToNextPart.addAll(0, lead);
+                    } else if (tokenText.length() > 0) {
+                        // Strip trailing spaces that only preceded a trailing chord at end of line
+                        if (!carryToNextPart.isEmpty() && pi == rawParts.size() - 1) {
+                            int end = tokenText.length();
+                            while (end > 0 && Character.isWhitespace(tokenText.charAt(end - 1))) {
+                                end--;
+                            }
+                            tokenText = tokenText.substring(0, end);
+                        }
+                        lineTokens.add(tokenText);
+                        partLeading.add(lead);
+                        partMid.add(mid);
+                    } else if (!lead.isEmpty()) {
+                        carryToNextPart.addAll(0, lead);
+                    }
+                }
+
+                if (lineTokens.isEmpty()) {
+                    if (!carryToNextPart.isEmpty()) {
+                        if (pendingGapChords.isEmpty()) {
+                            gapPrevSyllableIdx = tokens.size() - 1;
+                        }
+                        pendingGapChords.addAll(carryToNextPart);
+                    }
+                    continue;
+                }
+                if (!pendingGapChords.isEmpty()) {
+                    flushGapChords(chords, pendingGapChords, gapPrevSyllableIdx, true);
+                }
+                if (!firstLine) {
+                    lineTokens.set(0, "\n" + lineTokens.get(0));
+                }
+                int baseIdx = tokens.size();
+                tokens.addAll(lineTokens);
+                for (int pi = 0; pi < lineTokens.size(); pi++) {
+                    int sylIdx = baseIdx + pi;
+                    attachLeadingChords(chords, partLeading.get(pi), sylIdx);
+                    List<PendingChordPos> mid = partMid.get(pi);
+                    int sylLen = lineTokens.get(pi).trim().length();
+                    for (int mi = 0; mi < mid.size(); mi++) {
+                        PendingChordPos cp = mid.get(mi);
+                        double frac = (sylLen > 0)
+                                ? Math.min(0.95, Math.max(0.05, (double) cp.charOffset / (double) sylLen))
+                                : 0.5;
+                        chords.add(new ImportedChord(cp.chord, sylIdx, frac));
+                    }
+                }
+                if (!carryToNextPart.isEmpty()) {
+                    gapPrevSyllableIdx = tokens.size() - 1;
+                    pendingGapChords.addAll(carryToNextPart);
+                }
+                firstLine = false;
+                continue;
+            }
+
+            // Plain text mode: space-separated words with optional '[Chord]' markers
+            int len = line.length();
+            int p = 0;
+            boolean emittedOnThisLine = false;
+            List<String> leadingChords = new ArrayList<String>();
+
+            while (p < len) {
                 while (p < len && Character.isWhitespace(line.charAt(p))) {
                     p++;
                 }
+                if (p >= len) {
+                    break;
+                }
+                if (line.charAt(p) == '[') {
+                    int close = findMatchingChordBracket(line, p);
+                    if (close > p) {
+                        leadingChords.add(line.substring(p + 1, close).trim());
+                        p = close + 1;
+                        continue;
+                    }
+                }
+
+                // Read one word up to whitespace
+                StringBuilder sylBuf = new StringBuilder();
+                List<PendingChordPos> midChords = new ArrayList<PendingChordPos>();
+                List<String> nextLeading = new ArrayList<String>();
+
                 while (p < len) {
-                    int start = p;
-                    while (p < len && !Character.isWhitespace(line.charAt(p))) {
-                        p++;
+                    char c = line.charAt(p);
+                    if (Character.isWhitespace(c)) {
+                        break;
                     }
-                    int wsStart = p;
-                    while (p < len && Character.isWhitespace(line.charAt(p))) {
-                        p++;
+                    if (c == '[') {
+                        int close = findMatchingChordBracket(line, p);
+                        if (close > p) {
+                            String ch = line.substring(p + 1, close).trim();
+                            int after = close + 1;
+                            if (after >= len || Character.isWhitespace(line.charAt(after))) {
+                                if (!hasMoreLyricTextOnLine(line, after)) {
+                                    nextLeading.add(ch);
+                                    p = after;
+                                    break;
+                                }
+                                midChords.add(new PendingChordPos(ch, sylBuf.length()));
+                                p = after;
+                                continue;
+                            } else {
+                                midChords.add(new PendingChordPos(ch, sylBuf.length()));
+                                p = after;
+                                continue;
+                            }
+                        }
                     }
-                    // Keep single trailing space between words on the same line
-                    String word = line.substring(start, wsStart) + (p < len ? " " : "");
-                    lineTokens.add(word);
+                    sylBuf.append(c);
+                    p++;
+                }
+
+                if (sylBuf.length() == 0) {
+                    leadingChords.addAll(nextLeading);
+                    continue;
+                }
+
+                if (!pendingGapChords.isEmpty()) {
+                    flushGapChords(chords, pendingGapChords, gapPrevSyllableIdx, true);
+                }
+
+                int rawLen = sylBuf.length();
+                boolean addTrailingSpace = false;
+                int wsStart = p;
+                while (p < len && Character.isWhitespace(line.charAt(p))) {
+                    p++;
+                }
+                if (p > wsStart && hasMoreLyricTextOnLine(line, p)) {
+                    addTrailingSpace = true;
+                }
+
+                String tok = sylBuf.toString() + (addTrailingSpace ? " " : "");
+                if (!emittedOnThisLine && !firstLine) {
+                    tok = "\n" + tok;
+                }
+                int sylIdx = tokens.size();
+                tokens.add(tok);
+                emittedOnThisLine = true;
+
+                attachLeadingChords(chords, leadingChords, sylIdx);
+                for (int mi = 0; mi < midChords.size(); mi++) {
+                    PendingChordPos cp = midChords.get(mi);
+                    double frac = (rawLen > 0)
+                            ? Math.min(0.95, Math.max(0.05, (double) cp.charOffset / (double) rawLen))
+                            : 0.5;
+                    chords.add(new ImportedChord(cp.chord, sylIdx, frac));
+                }
+                if (!nextLeading.isEmpty()) {
+                    leadingChords.addAll(nextLeading);
                 }
             }
-            if (lineTokens.isEmpty()) {
-                continue;
+
+            if (!leadingChords.isEmpty()) {
+                if (pendingGapChords.isEmpty()) {
+                    gapPrevSyllableIdx = tokens.size() - 1;
+                }
+                pendingGapChords.addAll(leadingChords);
+                leadingChords.clear();
             }
-            if (!firstLine) {
-                lineTokens.set(0, "\n" + lineTokens.get(0));
+            if (emittedOnThisLine) {
+                firstLine = false;
             }
-            tokens.addAll(lineTokens);
-            firstLine = false;
         }
-        return tokens;
+
+        if (!pendingGapChords.isEmpty()) {
+            flushGapChords(chords, pendingGapChords, gapPrevSyllableIdx, false);
+        }
+
+        return new ImportedLyricsAndChords(tokens, chords);
+    }
+
+    public static List<String> parseImportedLyrics(String rawText) {
+        return parseImportedLyricsAndChords(rawText).syllables;
+    }
+
+    public static List<ChordAtTick> resolveImportedChordTicks(
+            List<ImportedChord> importedChords, List<Long> syllableTicks, int ppqn) {
+        List<ChordAtTick> result = new ArrayList<ChordAtTick>();
+        if (importedChords == null || importedChords.isEmpty()) {
+            return result;
+        }
+        int safePpqn = Math.max(1, ppqn);
+        int totalIntro = 0;
+        for (int i = 0; i < importedChords.size(); i++) {
+            if (importedChords.get(i).syllableIndex < 0) {
+                totalIntro++;
+            }
+        }
+        int introSeen = 0;
+        for (int i = 0; i < importedChords.size(); i++) {
+            ImportedChord ic = importedChords.get(i);
+            long tick;
+            if (syllableTicks == null || syllableTicks.isEmpty()) {
+                tick = (long) i * safePpqn * 4L;
+            } else if (ic.syllableIndex < 0) {
+                long firstTick = syllableTicks.get(0).longValue();
+                tick = (firstTick > 0L && totalIntro > 0)
+                        ? Math.round((double) introSeen * (double) firstTick / (double) totalIntro)
+                        : 0L;
+                introSeen++;
+            } else {
+                int idx = Math.min(ic.syllableIndex, syllableTicks.size() - 1);
+                long t0 = syllableTicks.get(idx).longValue();
+                if (ic.positionOffset <= 0.0) {
+                    tick = t0;
+                } else if (ic.positionOffset < 1.0 && idx + 1 < syllableTicks.size()) {
+                    long t1 = syllableTicks.get(idx + 1).longValue();
+                    tick = t0 + Math.round(ic.positionOffset * (double) Math.max(0L, t1 - t0));
+                } else {
+                    tick = t0 + Math.round(ic.positionOffset * (double) safePpqn);
+                }
+            }
+            if (tick < 0L) {
+                tick = 0L;
+            } else if (tick > MAX_MIDI_VLQ_TICK) {
+                tick = MAX_MIDI_VLQ_TICK;
+            }
+            result.add(new ChordAtTick(ic.chord, tick));
+        }
+        return result;
+    }
+
+    public static byte[] applyImportedChordsToMidi(
+            byte[] midiBytes, List<ChordAtTick> chords, MidiEditorModel.ChordFormat preferredFormat,
+            int defaultTrackIndex, boolean replaceExisting) {
+        return applyImportedChordsToMidi(midiBytes, chords, preferredFormat, defaultTrackIndex, replaceExisting, null);
+    }
+
+    public static byte[] applyImportedChordsToMidi(
+            byte[] midiBytes, List<ChordAtTick> chords, MidiEditorModel.ChordFormat preferredFormat,
+            int defaultTrackIndex, boolean replaceExisting, byte[] originalMidiForChordRemoval) {
+        if (midiBytes == null || chords == null || chords.isEmpty()) {
+            return midiBytes;
+        }
+        try {
+            MidiEditorModel model = MidiEditorModel.parse(midiBytes);
+            MidiEditorModel.ChordFormat fmt = preferredFormat;
+            int targetTrack = Math.max(0, Math.min(model.getTrackCount() - 1, defaultTrackIndex));
+
+            if (originalMidiForChordRemoval != null) {
+                MidiEditorModel origModel = MidiEditorModel.parse(originalMidiForChordRemoval);
+                List<MidiEditorModel.MidiEventItem> origChords = origModel.getChordEvents();
+                if (!origChords.isEmpty()) {
+                    if (fmt == null) {
+                        fmt = MidiEditorModel.getChordFormat(origChords.get(0));
+                    }
+                    targetTrack = Math.max(0, Math.min(model.getTrackCount() - 1, origChords.get(0).trackIndex));
+                    if (replaceExisting) {
+                        // Remove only chords that existed in the original MIDI, never newly imported lyrics
+                        List<MidiEditorModel.MidiEventItem> remainingOrig =
+                                new ArrayList<MidiEditorModel.MidiEventItem>(origChords);
+                        List<MidiEditorModel.MidiEventItem> curChords = model.getChordEvents();
+                        for (int i = 0; i < curChords.size() && !remainingOrig.isEmpty(); i++) {
+                            MidiEditorModel.MidiEventItem cur = curChords.get(i);
+                            for (int j = 0; j < remainingOrig.size(); j++) {
+                                MidiEditorModel.MidiEventItem orig = remainingOrig.get(j);
+                                if (cur.trackIndex == orig.trackIndex
+                                        && cur.tick == orig.tick
+                                        && cur.status == orig.status
+                                        && cur.metaType == orig.metaType
+                                        && java.util.Arrays.equals(cur.payload, orig.payload)) {
+                                    model.removeEvent(cur);
+                                    remainingOrig.remove(j);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                List<MidiEditorModel.MidiEventItem> existing = model.getChordEvents();
+                if (!existing.isEmpty()) {
+                    if (fmt == null) {
+                        fmt = MidiEditorModel.getChordFormat(existing.get(0));
+                    }
+                    targetTrack = existing.get(0).trackIndex;
+                    if (replaceExisting) {
+                        for (int i = 0; i < existing.size(); i++) {
+                            model.removeEvent(existing.get(i));
+                        }
+                    }
+                }
+            }
+            if (fmt == null) {
+                fmt = MidiEditorModel.ChordFormat.TEXT_META;
+            }
+            for (int i = 0; i < chords.size(); i++) {
+                ChordAtTick c = chords.get(i);
+                model.addChordEvent(targetTrack, c.tick, c.chord, fmt);
+            }
+            return model.toFileBytes();
+        } catch (Exception ex) {
+            return midiBytes;
+        }
+    }
+
+    private static int countExistingChordsInMidi(byte[] midiBytes) {
+        if (midiBytes == null) {
+            return 0;
+        }
+        try {
+            return MidiEditorModel.parse(midiBytes).getChordEvents().size();
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
+    private long resolveAnchorTick(ImportedChordAnchor a) {
+        long tick;
+        if (a.introCount > 0) {
+            long firstTick = syllables.isEmpty() ? a.fallbackTick : syllables.get(0).tick;
+            tick = (firstTick > 0L)
+                    ? Math.round((double) a.introIndex * (double) firstTick / (double) a.introCount)
+                    : 0L;
+        } else if (a.anchorRow == null) {
+            tick = a.fallbackTick;
+        } else if (a.offset <= 0.0) {
+            tick = a.anchorRow.tick;
+        } else if (a.offset < 1.0 && a.nextRow != null) {
+            long t0 = a.anchorRow.tick;
+            long t1 = a.nextRow.tick;
+            tick = t0 + Math.round(a.offset * (double) Math.max(0L, t1 - t0));
+        } else {
+            tick = a.anchorRow.tick + Math.round(a.offset * (double) Math.max(1, timingInfo.ppqn));
+        }
+        if (tick < 0L) {
+            return 0L;
+        }
+        return Math.min(MAX_MIDI_VLQ_TICK, tick);
+    }
+
+    private List<ChordAtTick> resolvePendingChords() {
+        List<ChordAtTick> out = new ArrayList<ChordAtTick>(pendingImportedChords.size());
+        for (int i = 0; i < pendingImportedChords.size(); i++) {
+            ImportedChordAnchor a = pendingImportedChords.get(i);
+            out.add(new ChordAtTick(a.chord, resolveAnchorTick(a)));
+        }
+        return out;
     }
 
     private byte[] buildUpdatedMidiBytes(boolean showEncodingError) {
-        if (wordBoxBoundariesEdited && defaultLyricMetaType == MidiFixer.META_WORDBOX) {
+        byte[] midiWithLyrics = buildUpdatedLyricsOnlyBytes(showEncodingError);
+        if (midiWithLyrics == null) {
+            return null;
+        }
+        if (pendingImportedChords.isEmpty()) {
+            return midiWithLyrics;
+        }
+        MidiEditorModel.ChordFormat prefFmt = (defaultLyricMetaType == MidiFixer.META_WORDBOX)
+                ? MidiEditorModel.ChordFormat.WORDBOX_SYSEX
+                : null;
+        return applyImportedChordsToMidi(
+                midiWithLyrics,
+                resolvePendingChords(),
+                prefFmt,
+                defaultLyricTrackIndex,
+                replaceExistingChordsOnApply,
+                baseMidiBytes);
+    }
+
+    private byte[] buildUpdatedLyricsOnlyBytes(boolean showEncodingError) {
+        if ((wordBoxBoundariesEdited || lyricsReplaced) && defaultLyricMetaType == MidiFixer.META_WORDBOX) {
             List<MidiFixer.SyllableSpec> lyricSpecs = new ArrayList<MidiFixer.SyllableSpec>(syllables.size());
             for (int i = 0; i < syllables.size(); i++) {
                 SyllableRow r = syllables.get(i);
@@ -1620,7 +2259,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         if (!stopActiveCellEdit()) {
             return;
         }
-        if (!lyricsReplaced && deletedEventKeys.isEmpty() && partiallyDeletedKeys.isEmpty()) {
+        if (!lyricsReplaced && pendingImportedChords.isEmpty()
+                && deletedEventKeys.isEmpty() && partiallyDeletedKeys.isEmpty()) {
             boolean anyChange = false;
             for (int i = 0; i < syllables.size(); i++) {
                 SyllableRow r = syllables.get(i);
@@ -1998,6 +2638,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                                 tableModel.fireTableRowsUpdated(0, syllables.size() - 1);
                             }
                             pianoRoll.repaint();
+                            rulerHeader.repaint();
                             if (dragMode == DRAG_MODE_ALL) {
                                 statusLabel.setText("Ctrl+Shift: spostate tutte le " + syllables.size()
                                         + " sillabe di " + (delta >= 0 ? "+" : "") + delta + " tick.");
@@ -2407,6 +3048,23 @@ public class SyllableNoteEditorDialog extends JDialog {
                 } else {
                     g.setColor(new Color(165, 172, 184));
                     g.drawLine(x, getHeight() - 7, x, getHeight() - 1);
+                }
+            }
+            if (!pendingImportedChords.isEmpty()) {
+                Font chordFont = getFont().deriveFont(Font.BOLD, 10f);
+                g.setFont(chordFont);
+                FontMetrics cfm = g.getFontMetrics(chordFont);
+                for (int i = 0; i < pendingImportedChords.size(); i++) {
+                    ImportedChordAnchor a = pendingImportedChords.get(i);
+                    int cx = tickToX(resolveAnchorTick(a));
+                    if (cx + 80 < clipL || cx - 20 > clipR) {
+                        continue;
+                    }
+                    int cw = Math.max(18, cfm.stringWidth(a.chord) + 8);
+                    g.setColor(new Color(108, 60, 175));
+                    g.fillRoundRect(cx, 3, cw, 17, 5, 5);
+                    g.setColor(Color.WHITE);
+                    g.drawString(a.chord, cx + 4, 15);
                 }
             }
         }
