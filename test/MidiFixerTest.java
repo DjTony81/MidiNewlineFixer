@@ -62,7 +62,7 @@ public class MidiFixerTest {
         testSplitAndMergeSyllablesEdits();
         testGenericMidiEditorModel();
         testChordEditorGridAndBarSheetImportExport();
-        testImportUnderscoreSyllablesAndBracketChords();
+        testImportPipeSyllablesAndBracketChords();
         System.out.println("ALL " + passed + " TESTS PASSED.");
     }
 
@@ -2964,21 +2964,21 @@ public class MidiFixerTest {
         System.out.println("PASS: testChordEditorGridAndBarSheetImportExport");
     }
 
-    private static void testImportUnderscoreSyllablesAndBracketChords() throws Exception {
-        // 1. Standard '_' syllabification with [Chord] before syllables and at '_' boundaries
-        String txt = "[C]Nel blu di_pin_to di [Am]blu\n[F]fe_li_ce [G7]di sta_re las_[C]su";
+    private static void testImportPipeSyllablesAndBracketChords() throws Exception {
+        // 1. Standard '|' syllabification with [Chord] before syllables and at '|' boundaries
+        String txt = "[C]Nel |blu |di|pin|to |di |[Am]blu\n[F]fe|li|ce |[G7]di |sta|re |las|[C]su";
         SyllableNoteEditorDialog.ImportedLyricsAndChords parsed =
                 SyllableNoteEditorDialog.parseImportedLyricsAndChords(txt);
-        assertEquals(15, parsed.syllables.size(), "underscore-syllabified text produces 15 syllables");
+        assertEquals(15, parsed.syllables.size(), "pipe-syllabified text produces 15 syllables");
         assertEquals("Nel ", parsed.syllables.get(0), "syl 0");
         assertEquals("blu ", parsed.syllables.get(1), "syl 1");
-        assertEquals("di", parsed.syllables.get(2), "syl 2 has no trailing space before '_'");
-        assertEquals("pin", parsed.syllables.get(3), "syl 3 has no trailing space before '_'");
-        assertEquals("to ", parsed.syllables.get(4), "syl 4 keeps space after word");
-        assertEquals("blu", parsed.syllables.get(6), "syl 6 end of line has no trailing space");
+        assertEquals("di", parsed.syllables.get(2), "syl 2");
+        assertEquals("pin", parsed.syllables.get(3), "syl 3");
+        assertEquals("to ", parsed.syllables.get(4), "syl 4");
+        assertEquals("blu", parsed.syllables.get(6), "syl 6");
         assertEquals("\nfe", parsed.syllables.get(7), "syl 7 starts new line with \\n");
-        assertEquals("las", parsed.syllables.get(13), "syl 13 before '_'");
-        assertEquals("su", parsed.syllables.get(14), "syl 14 after '_'");
+        assertEquals("las", parsed.syllables.get(13), "syl 13 before '|'");
+        assertEquals("su", parsed.syllables.get(14), "syl 14 after '|'");
 
         assertEquals(5, parsed.chords.size(), "5 bracket chords extracted");
         assertEquals("C", parsed.chords.get(0).chord, "chord 0 is C");
@@ -2992,18 +2992,18 @@ public class MidiFixerTest {
         assertEquals("C", parsed.chords.get(4).chord, "chord 4 is C");
         assertEquals(14, parsed.chords.get(4).syllableIndex, "C anchored to 'su' (syl 14)");
 
-        // 2. Chord right before '_' (las[C]_su) also anchors to 'su'
-        SyllableNoteEditorDialog.ImportedLyricsAndChords beforeUnd =
-                SyllableNoteEditorDialog.parseImportedLyricsAndChords("las[C/G]_su");
-        assertEquals(2, beforeUnd.syllables.size(), "las[C/G]_su splits into 2 syllables");
-        assertEquals("las", beforeUnd.syllables.get(0), "first syllable las");
-        assertEquals("su", beforeUnd.syllables.get(1), "second syllable su");
-        assertEquals(1, beforeUnd.chords.size(), "1 slash chord extracted");
-        assertEquals("C/G", beforeUnd.chords.get(0).chord, "slash chord preserved");
-        assertEquals(1, beforeUnd.chords.get(0).syllableIndex, "C/G anchored to 'su'");
+        // 2. Chord right before '|' (las[C/G]|su) also anchors to 'su', and literal '_' is NOT split
+        SyllableNoteEditorDialog.ImportedLyricsAndChords beforePipe =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords("las[C/G]|su_1");
+        assertEquals(2, beforePipe.syllables.size(), "las[C/G]|su_1 splits into 2 syllables on '|'");
+        assertEquals("las", beforePipe.syllables.get(0), "first syllable las");
+        assertEquals("su_1", beforePipe.syllables.get(1), "literal '_' preserved without splitting");
+        assertEquals(1, beforePipe.chords.size(), "1 slash chord extracted");
+        assertEquals("C/G", beforePipe.chords.get(0).chord, "slash chord preserved");
+        assertEquals(1, beforePipe.chords.get(0).syllableIndex, "C/G anchored to 'su_1'");
 
         // 3. Intro chord line, mid-syllable chord, trailing end-of-line chord, NoChords, and non-chord bracket
-        String complex = "[C] [Am]\n[NoChords]a[G7]mo_re [F]\n[Ritornello]\n[Dm7]can_ta";
+        String complex = "[C] [Am]\n[NoChords]a[G7]mo|re [F]\n[Ritornello]\n[Dm7]can|ta";
         SyllableNoteEditorDialog.ImportedLyricsAndChords cp =
                 SyllableNoteEditorDialog.parseImportedLyricsAndChords(complex);
         // Syllables: "amo", "re", "\n[Ritornello]", "\ncan", "ta"
@@ -3073,7 +3073,7 @@ public class MidiFixerTest {
         assertTrue(withChords.contains("Dm7"), "chords visible when showChords enabled");
 
         passed++;
-        System.out.println("PASS: testImportUnderscoreSyllablesAndBracketChords");
+        System.out.println("PASS: testImportPipeSyllablesAndBracketChords");
     }
 
     private static void deleteTree(Path dir) {

@@ -272,7 +272,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         top.add(autoAdvanceCheck);
 
         JButton importTextBtn = new JButton("Importa testo...");
-        importTextBtn.setToolTipText("Importa un file .txt (testo semplice, sillabe separate da '_' o '|' e accordi tra '[...]') agganciando testo e accordi alle note del canale selezionato");
+        importTextBtn.setToolTipText("Importa un file .txt (testo semplice o sillabe separate da '|', con accordi opzionali tra '[...]') agganciando testo e accordi alle note del canale selezionato");
         importTextBtn.addActionListener(e -> importText());
         JButton exportTextBtn = new JButton("Esporta testo...");
         exportTextBtn.setToolTipText("Esporta le sillabe attuali in un file .txt (testo semplice o con separatore '|')");
@@ -1572,7 +1572,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         int p = fromIdx;
         while (p < len) {
             char c = line.charAt(p);
-            if (Character.isWhitespace(c) || c == '_') {
+            if (Character.isWhitespace(c)) {
                 p++;
                 continue;
             }
@@ -1647,20 +1647,28 @@ public class SyllableNoteEditorDialog extends JDialog {
                 List<String> lineTokens = new ArrayList<String>();
                 List<List<String>> partLeading = new ArrayList<List<String>>();
                 List<List<PendingChordPos>> partMid = new ArrayList<List<PendingChordPos>>();
-                List<String> trailingOnLine = new ArrayList<String>();
+                List<String> carryToNextPart = new ArrayList<String>();
 
                 for (int pi = 0; pi < rawParts.size(); pi++) {
                     String part = rawParts.get(pi);
                     StringBuilder clean = new StringBuilder();
-                    List<String> lead = new ArrayList<String>();
+                    List<String> lead = new ArrayList<String>(carryToNextPart);
+                    carryToNextPart.clear();
                     List<PendingChordPos> mid = new ArrayList<PendingChordPos>();
+                    boolean seenNonWs = false;
                     for (int k = 0; k < part.length(); k++) {
-                        if (part.charAt(k) == '[') {
+                        char chAt = part.charAt(k);
+                        if (chAt == '[') {
                             int close = findMatchingChordBracket(part, k);
                             if (close > k) {
                                 String ch = part.substring(k + 1, close).trim();
-                                if (clean.length() == 0) {
+                                if (!seenNonWs) {
                                     lead.add(ch);
+                                    // Drop whitespace that only separated chord markers before the syllable
+                                    clean.setLength(0);
+                                } else if (!hasMoreLyricTextOnLine(part, close + 1)) {
+                                    // Chord at the very end of this pipe part (e.g. "las[C]|su" or "blu [G7]")
+                                    carryToNextPart.add(ch);
                                 } else {
                                     mid.add(new PendingChordPos(ch, clean.length()));
                                 }
@@ -1668,27 +1676,41 @@ public class SyllableNoteEditorDialog extends JDialog {
                                 continue;
                             }
                         }
-                        clean.append(part.charAt(k));
-                    }
-                    if (clean.length() > 0) {
-                        if (!trailingOnLine.isEmpty()) {
-                            lead.addAll(0, trailingOnLine);
-                            trailingOnLine.clear();
+                        if (!Character.isWhitespace(chAt)) {
+                            seenNonWs = true;
+                        } else if (!seenNonWs && !lead.isEmpty()) {
+                            // Ignore space immediately after a leading [Chord] before the syllable
+                            continue;
                         }
-                        lineTokens.add(clean.toString());
+                        clean.append(chAt);
+                    }
+                    String tokenText = clean.toString();
+                    if (!seenNonWs && !lead.isEmpty()) {
+                        // Pipe part contained only chords (e.g. "[C] [Am]" or "[C]|Nel")
+                        carryToNextPart.addAll(0, lead);
+                    } else if (tokenText.length() > 0) {
+                        // Strip trailing spaces that only preceded a trailing chord at end of line
+                        if (!carryToNextPart.isEmpty() && pi == rawParts.size() - 1) {
+                            int end = tokenText.length();
+                            while (end > 0 && Character.isWhitespace(tokenText.charAt(end - 1))) {
+                                end--;
+                            }
+                            tokenText = tokenText.substring(0, end);
+                        }
+                        lineTokens.add(tokenText);
                         partLeading.add(lead);
                         partMid.add(mid);
                     } else if (!lead.isEmpty()) {
-                        trailingOnLine.addAll(lead);
+                        carryToNextPart.addAll(0, lead);
                     }
                 }
 
                 if (lineTokens.isEmpty()) {
-                    if (!trailingOnLine.isEmpty()) {
+                    if (!carryToNextPart.isEmpty()) {
                         if (pendingGapChords.isEmpty()) {
                             gapPrevSyllableIdx = tokens.size() - 1;
                         }
-                        pendingGapChords.addAll(trailingOnLine);
+                        pendingGapChords.addAll(carryToNextPart);
                     }
                     continue;
                 }
@@ -1713,22 +1735,22 @@ public class SyllableNoteEditorDialog extends JDialog {
                         chords.add(new ImportedChord(cp.chord, sylIdx, frac));
                     }
                 }
-                if (!trailingOnLine.isEmpty()) {
+                if (!carryToNextPart.isEmpty()) {
                     gapPrevSyllableIdx = tokens.size() - 1;
-                    pendingGapChords.addAll(trailingOnLine);
+                    pendingGapChords.addAll(carryToNextPart);
                 }
                 firstLine = false;
                 continue;
             }
 
-            // Standard mode: supports '_' syllable boundaries, space-separated words, and '[Chord]' markers
+            // Plain text mode: space-separated words with optional '[Chord]' markers
             int len = line.length();
             int p = 0;
             boolean emittedOnThisLine = false;
             List<String> leadingChords = new ArrayList<String>();
 
             while (p < len) {
-                while (p < len && (Character.isWhitespace(line.charAt(p)) || line.charAt(p) == '_')) {
+                while (p < len && Character.isWhitespace(line.charAt(p))) {
                     p++;
                 }
                 if (p >= len) {
@@ -1743,25 +1765,14 @@ public class SyllableNoteEditorDialog extends JDialog {
                     }
                 }
 
-                // Read one syllable up to whitespace or unescaped '_'
+                // Read one word up to whitespace
                 StringBuilder sylBuf = new StringBuilder();
                 List<PendingChordPos> midChords = new ArrayList<PendingChordPos>();
                 List<String> nextLeading = new ArrayList<String>();
-                boolean stoppedByUnderscore = false;
 
                 while (p < len) {
                     char c = line.charAt(p);
                     if (Character.isWhitespace(c)) {
-                        break;
-                    }
-                    if (c == '\\' && p + 1 < len && (line.charAt(p + 1) == '_' || line.charAt(p + 1) == '\\')) {
-                        sylBuf.append(line.charAt(p + 1));
-                        p += 2;
-                        continue;
-                    }
-                    if (c == '_') {
-                        stoppedByUnderscore = true;
-                        p++;
                         break;
                     }
                     if (c == '[') {
@@ -1769,16 +1780,8 @@ public class SyllableNoteEditorDialog extends JDialog {
                         if (close > p) {
                             String ch = line.substring(p + 1, close).trim();
                             int after = close + 1;
-                            if (after < len && line.charAt(after) == '_') {
-                                // e.g. "las[C]_su": flush "las", consume '_', attach [C] to "su"
-                                nextLeading.add(ch);
-                                stoppedByUnderscore = true;
-                                p = after + 1;
-                                break;
-                            } else if (after >= len || Character.isWhitespace(line.charAt(after))) {
-                                // Chord right at the end of a word (e.g. "blu[G7]" or "blu[G7] di")
+                            if (after >= len || Character.isWhitespace(line.charAt(after))) {
                                 if (!hasMoreLyricTextOnLine(line, after)) {
-                                    // Trailing chord at end of line
                                     nextLeading.add(ch);
                                     p = after;
                                     break;
@@ -1808,14 +1811,12 @@ public class SyllableNoteEditorDialog extends JDialog {
 
                 int rawLen = sylBuf.length();
                 boolean addTrailingSpace = false;
-                if (!stoppedByUnderscore) {
-                    int wsStart = p;
-                    while (p < len && Character.isWhitespace(line.charAt(p))) {
-                        p++;
-                    }
-                    if (p > wsStart && hasMoreLyricTextOnLine(line, p)) {
-                        addTrailingSpace = true;
-                    }
+                int wsStart = p;
+                while (p < len && Character.isWhitespace(line.charAt(p))) {
+                    p++;
+                }
+                if (p > wsStart && hasMoreLyricTextOnLine(line, p)) {
+                    addTrailingSpace = true;
                 }
 
                 String tok = sylBuf.toString() + (addTrailingSpace ? " " : "");
