@@ -3072,6 +3072,45 @@ public class MidiFixerTest {
         assertTrue(noChords.contains("amore"), "lyrics present without chords");
         assertTrue(withChords.contains("Dm7"), "chords visible when showChords enabled");
 
+        // 5. Regression tests for review findings
+        // 5a. Monotonic chord order on am[G7]o[C]|[F]re
+        SyllableNoteEditorDialog.ImportedLyricsAndChords orderTest =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords("am[G7]o[C]|[F]re");
+        assertEquals(3, orderTest.chords.size(), "3 chords on am[G7]o[C]|[F]re");
+        List<SyllableNoteEditorDialog.ChordAtTick> orderTicks =
+                SyllableNoteEditorDialog.resolveImportedChordTicks(
+                        orderTest.chords, Arrays.asList(Long.valueOf(0L), Long.valueOf(480L)), 480);
+        assertTrue(orderTicks.get(0).tick < orderTicks.get(1).tick, "G7 plays before C");
+        assertTrue(orderTicks.get(1).tick < orderTicks.get(2).tick, "C plays before F");
+
+        // 5b. Leading space preserved after carried chord (ciao[C]| mondo)
+        SyllableNoteEditorDialog.ImportedLyricsAndChords spaceTest =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords("ciao[C]| mondo");
+        assertEquals(Arrays.asList("ciao", " mondo"), spaceTest.syllables,
+                "carried chord does not drop leading space of next pipe syllable");
+
+        // 5c. Export -> reimport preserves literal [C] inside pipe lyrics
+        List<String> litBracket = Arrays.asList("Voce [C] ", "qui");
+        String expBracket = SyllableNoteEditorDialog.formatLyricsForExport(litBracket, true);
+        SyllableNoteEditorDialog.ImportedLyricsAndChords reBracket =
+                SyllableNoteEditorDialog.parseImportedLyricsAndChords(expBracket);
+        assertEquals(litBracket, reBracket.syllables, "literal [C] in pipe export survives reimport");
+        assertEquals(0, reBracket.chords.size(), "escaped literal [C] is not parsed as chord");
+
+        // 5d. Chord replacement with originalMidi does not delete newly imported META_TEXT lyric "B"
+        byte[] origNoChords = buildSmf(buildTrack(endOfTrack(0)));
+        List<MidiFixer.SyllableSpec> textSpecs = Arrays.asList(
+                new MidiFixer.SyllableSpec(0, 480L, MidiFixer.META_TEXT, MidiFixer.encodeEditedText("B")));
+        byte[] withTextB = MidiFixer.replaceSyllables(origNoChords, Collections.<Long>emptySet(), 0, textSpecs);
+        byte[] withTextBAndChord = SyllableNoteEditorDialog.applyImportedChordsToMidi(
+                withTextB,
+                Arrays.asList(new SyllableNoteEditorDialog.ChordAtTick("Am", 960L)),
+                null, 0, true, origNoChords);
+        MidiFixer.PreviewData bPrev = MidiFixer.buildPreview(withTextBAndChord, new MidiFixer.Options());
+        String bAll = MidiFixer.renderPreviewEvents(bPrev.beforeEvents, false, true);
+        assertTrue(bAll.contains("B"), "newly imported META_TEXT lyric 'B' is preserved");
+        assertTrue(bAll.contains("Am"), "imported chord 'Am' is added");
+
         passed++;
         System.out.println("PASS: testImportPipeSyllablesAndBracketChords");
     }

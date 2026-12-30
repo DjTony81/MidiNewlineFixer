@@ -927,6 +927,9 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         int idx = selectedSyllableIdx;
         SyllableRow removed = syllables.remove(idx);
+        SyllableRow replacement = syllables.isEmpty() ? null
+                : syllables.get(Math.min(idx, syllables.size() - 1));
+        reanchorChordsOnRowRemoved(removed, replacement);
         if (!lyricsReplaced && removed.eventIndex >= 0) {
             long key = (((long) removed.trackIndex) << 32) | (removed.eventIndex & 0xFFFFFFFFL);
             boolean hasSibling = false;
@@ -1026,6 +1029,7 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         SyllableRow prev = syllables.get(index - 1);
         SyllableRow curr = syllables.remove(index);
+        reanchorChordsOnRowRemoved(curr, prev);
         String prevBefore = prev.displayText;
         String currText = curr.displayText;
         prev.displayText = prevBefore + currText;
@@ -1072,6 +1076,8 @@ public class SyllableNoteEditorDialog extends JDialog {
         }
         lyricsReplaced = false;
         wordBoxBoundariesEdited = false;
+        pendingImportedChords.clear();
+        replaceExistingChordsOnApply = true;
         deletedEventKeys.clear();
         partiallyDeletedKeys.clear();
         dirty = false;
@@ -1304,10 +1310,14 @@ public class SyllableNoteEditorDialog extends JDialog {
             List<ChordAtTick> resolvedInitial = resolveImportedChordTicks(
                     parsedChords, targetTicks, Math.max(1, timingInfo.ppqn));
             int introSeen = 0;
+            boolean chordOnlyImport = tokens.isEmpty();
             for (int i = 0; i < parsedChords.size(); i++) {
                 ImportedChord ic = parsedChords.get(i);
                 long fallback = (i < resolvedInitial.size()) ? resolvedInitial.get(i).tick : 0L;
-                if (ic.syllableIndex < 0) {
+                if (chordOnlyImport) {
+                    pendingImportedChords.add(new ImportedChordAnchor(
+                            ic.chord, null, null, 0.0, -1, 0, fallback));
+                } else if (ic.syllableIndex < 0) {
                     pendingImportedChords.add(new ImportedChordAnchor(
                             ic.chord, null, null, 0.0, introSeen, totalIntro, fallback));
                     introSeen++;
@@ -1415,7 +1425,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 sb.append(norm);
                 continue;
             }
-            String safe = norm.replace("\\", "\\\\").replace("|", "\\|");
+            String safe = norm.replace("\\", "\\\\").replace("|", "\\|").replace("[", "\\[");
             if (safe.startsWith("\n")) {
                 sb.append(safe);
                 atLineStart = safe.endsWith("\n");
@@ -1449,20 +1459,20 @@ public class SyllableNoteEditorDialog extends JDialog {
         return false;
     }
 
-    private static List<String> splitUnescapedPipes(String line) {
+    private static List<String> splitRawPipeParts(String line) {
         List<String> parts = new ArrayList<String>();
         StringBuilder cur = new StringBuilder();
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
             if (c == '\\' && i + 1 < line.length()) {
                 char next = line.charAt(i + 1);
-                if (next == '|' || next == '\\') {
-                    cur.append(next);
+                if (next == '|' || next == '\\' || next == '[') {
+                    cur.append(c).append(next);
                     i++;
-                } else {
-                    cur.append(c);
+                    continue;
                 }
-            } else if (c == '|') {
+            }
+            if (c == '|') {
                 if (cur.length() > 0) {
                     parts.add(cur.toString());
                     cur.setLength(0);
@@ -1511,12 +1521,12 @@ public class SyllableNoteEditorDialog extends JDialog {
 
     private static final class ImportedChordAnchor {
         final String chord;
-        final SyllableRow anchorRow;
-        final SyllableRow nextRow;
+        SyllableRow anchorRow;
+        SyllableRow nextRow;
         final double offset;
         final int introIndex;
         final int introCount;
-        final long fallbackTick;
+        long fallbackTick;
 
         ImportedChordAnchor(String chord, SyllableRow anchorRow, SyllableRow nextRow,
                             double offset, int introIndex, int introCount, long fallbackTick) {
@@ -1527,6 +1537,22 @@ public class SyllableNoteEditorDialog extends JDialog {
             this.introIndex = introIndex;
             this.introCount = introCount;
             this.fallbackTick = fallbackTick;
+        }
+    }
+
+    private void reanchorChordsOnRowRemoved(SyllableRow removed, SyllableRow replacement) {
+        if (pendingImportedChords.isEmpty() || removed == null) {
+            return;
+        }
+        for (int i = 0; i < pendingImportedChords.size(); i++) {
+            ImportedChordAnchor a = pendingImportedChords.get(i);
+            if (a.anchorRow == removed) {
+                a.fallbackTick = removed.tick;
+                a.anchorRow = replacement;
+            }
+            if (a.nextRow == removed) {
+                a.nextRow = (replacement != null && replacement != a.anchorRow) ? replacement : null;
+            }
         }
     }
 
@@ -1599,8 +1625,15 @@ public class SyllableNoteEditorDialog extends JDialog {
                 out.add(new ImportedChord(gapChords.get(i), -1, 0.0));
             }
         } else if (hasNextSyllable) {
+            double floor = 0.0;
+            for (int i = out.size() - 1; i >= 0; i--) {
+                ImportedChord prev = out.get(i);
+                if (prev.syllableIndex == prevSyllableIdx && prev.positionOffset > floor && prev.positionOffset < 1.0) {
+                    floor = prev.positionOffset;
+                }
+            }
             for (int i = 0; i < n; i++) {
-                double frac = (double) (i + 1) / (double) (n + 1);
+                double frac = floor + (1.0 - floor) * ((double) (i + 1) / (double) (n + 1));
                 out.add(new ImportedChord(gapChords.get(i), prevSyllableIdx, frac));
             }
         } else {
@@ -1643,7 +1676,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                 continue;
             }
             if (usePipe) {
-                List<String> rawParts = splitUnescapedPipes(line);
+                List<String> rawParts = splitRawPipeParts(line);
                 List<String> lineTokens = new ArrayList<String>();
                 List<List<String>> partLeading = new ArrayList<List<String>>();
                 List<List<PendingChordPos>> partMid = new ArrayList<List<PendingChordPos>>();
@@ -1656,8 +1689,19 @@ public class SyllableNoteEditorDialog extends JDialog {
                     carryToNextPart.clear();
                     List<PendingChordPos> mid = new ArrayList<PendingChordPos>();
                     boolean seenNonWs = false;
+                    boolean justReadChordInPart = false;
                     for (int k = 0; k < part.length(); k++) {
                         char chAt = part.charAt(k);
+                        if (chAt == '\\' && k + 1 < part.length()) {
+                            char next = part.charAt(k + 1);
+                            if (next == '|' || next == '\\' || next == '[') {
+                                seenNonWs = true;
+                                justReadChordInPart = false;
+                                clean.append(next);
+                                k++;
+                                continue;
+                            }
+                        }
                         if (chAt == '[') {
                             int close = findMatchingChordBracket(part, k);
                             if (close > k) {
@@ -1666,6 +1710,7 @@ public class SyllableNoteEditorDialog extends JDialog {
                                     lead.add(ch);
                                     // Drop whitespace that only separated chord markers before the syllable
                                     clean.setLength(0);
+                                    justReadChordInPart = true;
                                 } else if (!hasMoreLyricTextOnLine(part, close + 1)) {
                                     // Chord at the very end of this pipe part (e.g. "las[C]|su" or "blu [G7]")
                                     carryToNextPart.add(ch);
@@ -1678,8 +1723,9 @@ public class SyllableNoteEditorDialog extends JDialog {
                         }
                         if (!Character.isWhitespace(chAt)) {
                             seenNonWs = true;
-                        } else if (!seenNonWs && !lead.isEmpty()) {
-                            // Ignore space immediately after a leading [Chord] before the syllable
+                            justReadChordInPart = false;
+                        } else if (!seenNonWs && justReadChordInPart) {
+                            // Ignore space immediately after a leading [Chord] within this part
                             continue;
                         }
                         clean.append(chAt);
@@ -1913,22 +1959,61 @@ public class SyllableNoteEditorDialog extends JDialog {
     public static byte[] applyImportedChordsToMidi(
             byte[] midiBytes, List<ChordAtTick> chords, MidiEditorModel.ChordFormat preferredFormat,
             int defaultTrackIndex, boolean replaceExisting) {
+        return applyImportedChordsToMidi(midiBytes, chords, preferredFormat, defaultTrackIndex, replaceExisting, null);
+    }
+
+    public static byte[] applyImportedChordsToMidi(
+            byte[] midiBytes, List<ChordAtTick> chords, MidiEditorModel.ChordFormat preferredFormat,
+            int defaultTrackIndex, boolean replaceExisting, byte[] originalMidiForChordRemoval) {
         if (midiBytes == null || chords == null || chords.isEmpty()) {
             return midiBytes;
         }
         try {
             MidiEditorModel model = MidiEditorModel.parse(midiBytes);
-            List<MidiEditorModel.MidiEventItem> existing = model.getChordEvents();
             MidiEditorModel.ChordFormat fmt = preferredFormat;
             int targetTrack = Math.max(0, Math.min(model.getTrackCount() - 1, defaultTrackIndex));
-            if (!existing.isEmpty()) {
-                if (fmt == null) {
-                    fmt = MidiEditorModel.getChordFormat(existing.get(0));
+
+            if (originalMidiForChordRemoval != null) {
+                MidiEditorModel origModel = MidiEditorModel.parse(originalMidiForChordRemoval);
+                List<MidiEditorModel.MidiEventItem> origChords = origModel.getChordEvents();
+                if (!origChords.isEmpty()) {
+                    if (fmt == null) {
+                        fmt = MidiEditorModel.getChordFormat(origChords.get(0));
+                    }
+                    targetTrack = Math.max(0, Math.min(model.getTrackCount() - 1, origChords.get(0).trackIndex));
+                    if (replaceExisting) {
+                        // Remove only chords that existed in the original MIDI, never newly imported lyrics
+                        List<MidiEditorModel.MidiEventItem> remainingOrig =
+                                new ArrayList<MidiEditorModel.MidiEventItem>(origChords);
+                        List<MidiEditorModel.MidiEventItem> curChords = model.getChordEvents();
+                        for (int i = 0; i < curChords.size() && !remainingOrig.isEmpty(); i++) {
+                            MidiEditorModel.MidiEventItem cur = curChords.get(i);
+                            for (int j = 0; j < remainingOrig.size(); j++) {
+                                MidiEditorModel.MidiEventItem orig = remainingOrig.get(j);
+                                if (cur.trackIndex == orig.trackIndex
+                                        && cur.tick == orig.tick
+                                        && cur.status == orig.status
+                                        && cur.metaType == orig.metaType
+                                        && java.util.Arrays.equals(cur.payload, orig.payload)) {
+                                    model.removeEvent(cur);
+                                    remainingOrig.remove(j);
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
-                targetTrack = existing.get(0).trackIndex;
-                if (replaceExisting) {
-                    for (int i = 0; i < existing.size(); i++) {
-                        model.removeEvent(existing.get(i));
+            } else {
+                List<MidiEditorModel.MidiEventItem> existing = model.getChordEvents();
+                if (!existing.isEmpty()) {
+                    if (fmt == null) {
+                        fmt = MidiEditorModel.getChordFormat(existing.get(0));
+                    }
+                    targetTrack = existing.get(0).trackIndex;
+                    if (replaceExisting) {
+                        for (int i = 0; i < existing.size(); i++) {
+                            model.removeEvent(existing.get(i));
+                        }
                     }
                 }
             }
@@ -2005,7 +2090,8 @@ public class SyllableNoteEditorDialog extends JDialog {
                 resolvePendingChords(),
                 prefFmt,
                 defaultLyricTrackIndex,
-                replaceExistingChordsOnApply);
+                replaceExistingChordsOnApply,
+                baseMidiBytes);
     }
 
     private byte[] buildUpdatedLyricsOnlyBytes(boolean showEncodingError) {
